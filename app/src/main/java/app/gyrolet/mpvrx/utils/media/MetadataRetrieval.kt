@@ -103,11 +103,12 @@ object MetadataRetrieval {
     )
   }
 
-  suspend fun restoreCachedContentMetadata(
+  suspend fun restoreCachedMetadata(
     videos: List<Video>,
     metadataCache: VideoMetadataCacheRepository,
+    includeLocalFiles: Boolean = false,
   ): List<Video> {
-    val cached = metadataCache.getCachedContentMetadata(videos)
+    val cached = metadataCache.getCachedListingMetadata(videos, includeLocalFiles)
     return videos.map { video -> cached[video.path]?.let { withMetadata(video, it) } ?: video }
   }
 
@@ -120,17 +121,23 @@ object MetadataRetrieval {
     videos: List<Video>,
     browserPreferences: BrowserPreferences,
     metadataCache: VideoMetadataCacheRepository,
+    needsDuration: Boolean = false,
   ): List<Video> =
     withContext(Dispatchers.IO) {
       val metadataChipsEnabled = isVideoMetadataNeeded(browserPreferences)
-      if (!metadataChipsEnabled) {
+      if (!metadataChipsEnabled && !needsDuration) {
         return@withContext videos
       }
 
       // Filter videos that need metadata. Duration/resolution are filled from the
       // database cache and MediaStore first; only fields neither source has
-      // (FPS, subtitle and codec information) still require a per-file probe.
-      val videosNeedingMetadata = videos.filter { needsVideoMetadata(it, browserPreferences) }
+      // (FPS, subtitle and codec information, or a duration a folder total needs)
+      // still require a per-file probe.
+      val videosNeedingMetadata =
+        videos.filter {
+          needsVideoMetadata(it, browserPreferences) ||
+            (needsDuration && it.duration <= 0L && !ZipArchiveMedia.isPlaybackUri(it.uri.toString()))
+        }
 
       if (videosNeedingMetadata.isEmpty()) {
         return@withContext videos
@@ -144,6 +151,7 @@ object MetadataRetrieval {
           videos = videosNeedingMetadata,
           metadataCache = metadataCache,
           browserPreferences = browserPreferences,
+          needsDuration = needsDuration,
         )
 
       // Update videos with metadata
@@ -157,6 +165,7 @@ object MetadataRetrieval {
     videos: List<Video>,
     metadataCache: VideoMetadataCacheRepository,
     browserPreferences: BrowserPreferences,
+    needsDuration: Boolean,
   ): Map<String, MediaInfoOps.VideoMetadata> {
     val metadataByVideoPath = mutableMapOf<String, MediaInfoOps.VideoMetadata>()
     val includeVideoCodec = browserPreferences.showCodecSupportIndicator.get()
@@ -164,7 +173,7 @@ object MetadataRetrieval {
     // 1) Serve everything the database already knows with one batch query.
     val contentVideos = videos.filter { it.uri.scheme == "content" }
     if (contentVideos.isNotEmpty()) {
-      metadataByVideoPath.putAll(metadataCache.getCachedContentMetadata(contentVideos))
+      metadataByVideoPath.putAll(metadataCache.getCachedListingMetadata(contentVideos))
     }
 
     // 2) Fill duration/resolution/size from MediaStore with one batch query. The
@@ -185,7 +194,7 @@ object MetadataRetrieval {
     // 3) Probe only the videos that still miss a field an enabled chip needs.
     val videosNeedingProbe =
       videos.filter { video ->
-        stillNeedsProbe(video, metadataByVideoPath[video.path], browserPreferences)
+        stillNeedsProbe(video, metadataByVideoPath[video.path], browserPreferences, needsDuration)
       }
     if (videosNeedingProbe.isEmpty()) {
       return metadataByVideoPath
@@ -334,10 +343,11 @@ object MetadataRetrieval {
     video: Video,
     metadata: MediaInfoOps.VideoMetadata?,
     preferences: BrowserPreferences,
+    needsDuration: Boolean,
   ): Boolean {
     if (ZipArchiveMedia.isPlaybackUri(video.uri.toString())) return false
     val duration = metadata?.durationMs?.takeIf { it > 0L } ?: video.duration
-    if (preferences.showDurationField.get() && duration <= 0L) return true
+    if ((preferences.showDurationField.get() || needsDuration) && duration <= 0L) return true
     if (video.isAudio) return false
     val width = metadata?.width?.takeIf { it > 0 } ?: video.width
     val height = metadata?.height?.takeIf { it > 0 } ?: video.height
@@ -381,7 +391,7 @@ object MetadataRetrieval {
 
         if (app.gyrolet.mpvrx.BuildConfig.SCOPED_STORAGE_ONLY) {
           val videos =
-            restoreCachedContentMetadata(
+            restoreCachedMetadata(
               app.gyrolet.mpvrx.repository.MediaFileRepository
                 .getVideosInFolder(
                   context,
