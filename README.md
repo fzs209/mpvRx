@@ -70,7 +70,9 @@ mpvRx pushes the mpv-android experience further with deep customization, thermal
 |---|---|
 | **25+ Color Themes** | Default, Dynamic (Material You), Catppuccin, Nord, Tokyo Night, Rose Pine, Gruvbox, Dracula, and many more |
 | **AMOLED Pure Black Mode** | Every theme has a dedicated variant with pure black backgrounds |
-| **Player Controls Animation** | 5 animation styles: Default, Elastic Bounce, Cinematic Scale, Slide Up, Minimal Fade |
+| **Player Controls Animation** | 4 animation styles: Slide, Fade, Cinematic, and Bounce, or Off |
+| **Video Opening Animation** | Fade, Cinematic letterbox bars, Iris, or Curtain, played once the first frame is on screen |
+| **Navigation & Back Animation** | Expressive, Peek, Card, or Soft fade for opening screens, tabs, and predictive back gestures |
 | **Always Dark Mode** | Option to keep player controls in dark theme regardless of app theme |
 | **Themed Player Controls** | Adaptive controls that match your app theme or system accent |
 | **Responsive Sheets & Panels** | Long sheets such as Media Info open just over half-height in portrait and can expand to fill the usable space. Landscape panels and initial sheets stay within 85% of the usable height; tablets get wider sheets. Drag floating panels by their handle or compact header. Liquid Glass keeps panel rows translucent and honors the backdrop opacity; native HDR uses a translucent fallback without sampling the video. |
@@ -220,6 +222,7 @@ mpvRx pushes the mpv-android experience further with deep customization, thermal
 | **Dual Browser Modes** | Album View (folder grid) and Tree View (file manager hierarchy) |
 | **Android TV File Picker** | **Open file** browses internal storage and readable USB drives with the D-pad. **Back** goes up one level and returns focus to the folder you left. Select **Search** to filter the current folder. Use **Grant access** if needed, or **System file picker** when your TV has one. |
 | **Folder Pinning** | Pin frequently accessed folders to top |
+| **Folder Emblems** | Common folders (Download, Camera, Movies, Screenshots, WhatsApp, Telegram, Instagram and other apps) show a faint app or category icon on their folder art. Folders with a custom icon keep it. |
 | **Single-Child Auto-Flatten** | Folders with one subfolder auto-flatten for faster browsing |
 | **Auto-Scroll to Last Played** | Opens to the last played video position |
 | **Recursive File/Folder Counts** | Shows total video count, duration, size computed recursively |
