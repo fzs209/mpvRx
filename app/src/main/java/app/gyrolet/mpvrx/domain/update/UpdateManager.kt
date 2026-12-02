@@ -96,13 +96,22 @@ class UpdateManager(
   /**
    * The experimental feed publishes the newest CI build of this branch. Commit counts order
    * builds, but an amended or force-pushed branch publishes a different commit at the same
-   * count, which must still reach users who already run that count.
+   * count, which must still reach users who already run that count. A rebuild that only swaps
+   * the mpv core keeps count and commit, so the core revision decides there.
    */
   private fun isNewerExperimentalBuild(release: Release): Boolean {
     val remoteBuild = release.experimentalBuildNumber ?: return false
     if (remoteBuild != BuildConfig.GIT_COUNT) return remoteBuild > BuildConfig.GIT_COUNT
 
-    return !BuildConfig.IS_EXPERIMENTAL_BUILD || isDifferentCommit(release.commitSha)
+    return !BuildConfig.IS_EXPERIMENTAL_BUILD || isDifferentCommit(release.commitSha) ||
+      isDifferentMpv(release.mpvSha)
+  }
+
+  private fun isDifferentMpv(remoteSha: String?): Boolean {
+    val local = BuildConfig.MPV_GIT_SHA.trim()
+    val remote = remoteSha?.trim().orEmpty()
+    if (!GIT_SHA_REGEX.matches(local) || !GIT_SHA_REGEX.matches(remote)) return false
+    return !remote.startsWith(local, ignoreCase = true) && !local.startsWith(remote, ignoreCase = true)
   }
 
   private fun isDifferentCommit(remoteSha: String?): Boolean {
@@ -115,7 +124,8 @@ class UpdateManager(
   internal fun isInstalledRelease(release: Release): Boolean =
     when {
       release.isExperimental -> BuildConfig.IS_EXPERIMENTAL_BUILD &&
-        release.experimentalBuildNumber == BuildConfig.GIT_COUNT && !isDifferentCommit(release.commitSha)
+        release.experimentalBuildNumber == BuildConfig.GIT_COUNT && !isDifferentCommit(release.commitSha) &&
+        !isDifferentMpv(release.mpvSha)
       else -> !BuildConfig.IS_EXPERIMENTAL_BUILD &&
         release.tagName.removePrefix("v") == BuildConfig.VERSION_NAME.substringBefore('-')
     }

@@ -288,6 +288,22 @@ jobs:
           # "0.42.0" with the commit and -dirty suffix lost.
           ./buildall.sh --arch arm64 -n mpv-android
 
+      - name: Record mpv core version
+        shell: bash
+        run: |
+          set -euo pipefail
+          mpv_dir="mpvlib/buildscripts/deps/mpv"
+          if [[ -d "$mpv_dir/.git" ]]; then
+            mpv_sha=$(git -C "$mpv_dir" rev-parse HEAD)
+          else
+            mpv_sha=$(git ls-remote "$MPV_GIT_URL" "refs/heads/$MPV_GIT_REF" | cut -f1)
+          fi
+          [[ "$mpv_sha" =~ ^[0-9a-f]{40}$ ]] || { echo "Could not determine the mpv core version"; exit 1; }
+          echo "MPV_GIT_SHA=$mpv_sha" >> "$GITHUB_ENV"
+          mkdir -p ci-meta
+          printf '%s' "$mpv_sha" > ci-meta/mpv-sha.txt
+          echo "mpv core: $mpv_sha"
+
       - name: Stage patched AAR as local ivy release
         shell: bash
         run: |
@@ -329,6 +345,7 @@ jobs:
           ./gradlew assembleFongmiRelease \
             -PtargetAbi="arm64-v8a" \
             -PexperimentalBuild=true \
+            -PmpvGitSha="$MPV_GIT_SHA" \
             -PmpvlibReleasesUrl="$GITHUB_WORKSPACE/local-mpvlib" \
             --stacktrace --no-daemon --max-workers=2
 
@@ -425,6 +442,14 @@ jobs:
           retention-days: 14
           compression-level: 0
 
+      - name: Upload mpv core version
+        uses: actions/upload-artifact@v7
+        with:
+          name: mpv-core-sha-${{ steps.metadata.outputs.short_sha }}
+          path: ci-meta/mpv-sha.txt
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Upload patched mpvlib AAR
         uses: actions/upload-artifact@v7
         with:
@@ -484,6 +509,14 @@ jobs:
           merge-multiple: true
           path: ci-apks
 
+      - name: Download mpv core version
+        if: steps.signing.outputs.publish == 'true'
+        uses: actions/download-artifact@v7
+        with:
+          pattern: mpv-core-sha-*
+          merge-multiple: true
+          path: ci-meta
+
       - name: Stage experimental feed on GitHub Pages
         id: stage
         if: steps.signing.outputs.publish == 'true'
@@ -497,6 +530,8 @@ jobs:
           base="$SITE_BASE_URL"
           build=$(git rev-list --count HEAD)
           published_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          mpv_sha=$(tr -d '[:space:]' < ci-meta/mpv-sha.txt)
+          [[ "$mpv_sha" =~ ^[0-9a-f]{40}$ ]] || { echo "Missing mpv core version"; exit 1; }
 
           # Experimental tracks the fongmi-fixes tip. An amended or force-pushed commit is replaced by
           # the run for the new tip, even when that tip has the same or a lower commit count.
@@ -555,12 +590,12 @@ jobs:
           gh release upload "$release_tag" "$dest" --clobber
 
           jq -n --slurpfile assets assets.jsonl --argjson build "$build" \
-            --arg sha "$GITHUB_SHA" --arg at "$published_at" --arg base "$base" \
+            --arg sha "$GITHUB_SHA" --arg mpv "$mpv_sha" --arg at "$published_at" --arg base "$base" \
             --arg run "https://github.com/${GH_REPO}/actions/runs/${GITHUB_RUN_ID}" \
             --arg title "$(git log -1 --format=%s)" \
             '{tag_name:"experimental",name:"mpvRx Experimental r\($build)",
-              body:"Experimental CI build r\($build). These builds may be unstable.\nCommit: \($title)\nSource: \($sha[0:7])",
-              published_at:$at,assets:$assets,channel:"experimental",commit_sha:$sha,
+              body:"Experimental CI build r\($build). These builds may be unstable.\nCommit: \($title)\nSource: \($sha[0:7])\nmpv: \($mpv[0:7])",
+              published_at:$at,assets:$assets,channel:"experimental",commit_sha:$sha,mpv_sha:$mpv,
               commit_title:$title,commit_count:$build,run_url:$run,pages_url:($base+"/")}' \
             > site/experimental.json
           jq . site/experimental.json >/dev/null

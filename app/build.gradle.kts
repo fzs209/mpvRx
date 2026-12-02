@@ -111,6 +111,8 @@ android {
 
     buildConfigField("String", "GIT_SHA", "\"${getCommitSha()}\"")
     buildConfigField("int", "GIT_COUNT", getCommitCount())
+    // The mpv core revision this build was made with; empty outside the patched CI build.
+    buildConfigField("String", "MPV_GIT_SHA", "\"${providers.gradleProperty("mpvGitSha").orNull.orEmpty()}\"")
 
     externalNativeBuild {
       cmake {

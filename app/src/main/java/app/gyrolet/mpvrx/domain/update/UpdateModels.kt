@@ -34,6 +34,8 @@ data class Release(
   @SerialName("channel") val channel: String? = null,
   @SerialName("commit_count") val commitCount: Int? = null,
   @SerialName("commit_sha") val commitSha: String? = null,
+  // The mpv core revision the build was made with; only CI feeds carry it.
+  @SerialName("mpv_sha") val mpvSha: String? = null,
   @SerialName("updated_at") val updatedAt: String? = null,
 ) {
   val isExperimental: Boolean
@@ -49,13 +51,15 @@ data class Release(
 
   // The experimental feed is rolling, and an amended or force-pushed branch republishes the same
   // commit count, so the key carries the commit: ignoring one build must not ignore a different
-  // build at that count.
+  // build at that count. A rebuild that only swaps the mpv core keeps count and commit, so the
+  // core revision is part of the key too.
   val updateKey: String
     get() {
       if (!isExperimental) return tagName
       val buildNumber = experimentalBuildNumber ?: return tagName
       val commit = commitSha?.trim()?.take(SHORT_SHA_LENGTH)?.takeIf { it.isNotEmpty() }
-      return listOfNotNull("experimental-r$buildNumber", commit).joinToString("-")
+      val mpv = mpvSha?.trim()?.take(SHORT_SHA_LENGTH)?.takeIf { it.isNotEmpty() }
+      return listOfNotNull("experimental-r$buildNumber", commit, mpv).joinToString("-")
     }
 
   // Old assets stay available during publication. Never select one from a different build.
