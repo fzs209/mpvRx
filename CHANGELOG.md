@@ -7,15 +7,20 @@ These notes are written in plain English and focus on what changed for real use.
 - **Predictive back everywhere:** Swiping back previews where it goes on Android 14 and newer: the
   previous screen, the Home tab, the music player collapsing into the mini player, closing player
   sheets, and leaving the player. The new **Back animation style** setting in **Settings →
-  Appearance** replaces the screen transition style. Choose **Expressive**, **Peek**, **Card**, or
-  **Soft fade**; the selected style also animates opening screens and switching tabs.
-- **Video opening and controls animations:** Each now has four styles plus **Off**. The opening
+  Appearance** replaces the screen transition style. Choose **Expressive**, **Peek**, or
+  **Soft fade**. The selected style also animates opening screens and switching tabs. Expressive
+  is the default and replaces saved Card selections. Pages that slide away on Back exit through
+  the edge where the swipe started.
+- **Video opening and controls animations:** Both default to **Off** and offer four styles. The opening
   animations are **Fade**, **Cinematic**, **Iris**, and **Curtain**, and they start once the first
   frame appears instead of uncovering a black screen. The controls styles are **Slide**, **Fade**,
   **Cinematic**, and **Bounce**, and every controls style now follows **Animation speed**.
 - **Faster local browsing:** Folder, Tree, and Library show playable files before optional metadata
   finishes loading. Tree View and the hidden-folder picker can reach deeply nested `.nomedia` and
   dot folders without changing which folders are allowed by your hidden-folder settings.
+- **Browsing with the mini player:** Folders, playlists, snapshots, network lists, downloads, the
+  Secure Folder, and file pickers no longer cut off early. The last item and selection actions stay
+  reachable above the mini player.
 - **Folder emblems:** Common folders such as Download, Camera, Movies, Screenshots, WhatsApp,
   Telegram, and Instagram show a faint icon on their folder art. Folders with a custom icon keep it.
 - **More accurate folder counts:** Tree View counts videos that are on storage but not yet indexed by
