@@ -433,7 +433,7 @@ object ProfileScreen : Screen {
           visibleSections.forEach { section ->
             when (section) {
               ProfileSection.RECENTS -> {
-                item(key = "recents_header") {
+                item(key = "recents_header", contentType = "section_header") {
                   SectionHeader(
                     title = stringResource(R.string.pref_advanced_enable_recently_played_title),
                     count = if (enableRecentlyPlayed) recentItems.size else null,
@@ -467,6 +467,12 @@ object ProfileScreen : Screen {
                             when (item) {
                               is RecentlyPlayedItem.VideoItem -> "video_${item.video.path}"
                               is RecentlyPlayedItem.PlaylistItem -> "playlist_${item.playlist.id}"
+                            }
+                          },
+                          contentType = { item ->
+                            when (item) {
+                              is RecentlyPlayedItem.VideoItem -> "video"
+                              is RecentlyPlayedItem.PlaylistItem -> "playlist"
                             }
                           },
                         ) { item ->
@@ -512,7 +518,7 @@ object ProfileScreen : Screen {
               }
 
               ProfileSection.RECENTLY_ADDED -> {
-                item(key = "recently_added_header") {
+                item(key = "recently_added_header", contentType = "section_header") {
                   SectionHeader(
                     title = stringResource(R.string.profile_recently_added),
                     count = recentlyAdded.size,
@@ -556,7 +562,7 @@ object ProfileScreen : Screen {
               }
 
               ProfileSection.PLAYLISTS -> {
-                item(key = "playlists_header") {
+                item(key = "playlists_header", contentType = "section_header") {
                   SectionHeader(
                     title = stringResource(R.string.ui_playlists),
                     count = playlists.size,
@@ -598,7 +604,7 @@ object ProfileScreen : Screen {
               }
 
               ProfileSection.SNAPSHOTS -> {
-                item(key = "snapshots_header") {
+                item(key = "snapshots_header", contentType = "section_header") {
                   SectionHeader(
                     title = stringResource(R.string.ui_snapshots),
                     count = snapshots.size,
@@ -1042,12 +1048,14 @@ private fun SectionHeader(
   val isTablet = configuration.smallestScreenWidthDp >= 600
   Row(
     modifier =
-      Modifier.fillMaxWidth().padding(
-        start = if (isTablet) 24.dp else 16.dp,
-        end = if (isTablet) 16.dp else 8.dp,
-        top = 16.dp,
-        bottom = 8.dp,
-      ).heightIn(min = 48.dp),
+      Modifier
+        .fillMaxWidth()
+        .padding(
+          start = if (isTablet) 24.dp else 16.dp,
+          end = if (isTablet) 16.dp else 8.dp,
+          top = 16.dp,
+          bottom = 8.dp,
+        ).heightIn(min = 48.dp),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.SpaceBetween,
   ) {
@@ -1359,7 +1367,7 @@ private fun RecentVideoActionsSheet(
     title = video.displayName,
     leadingIcon = Icons.RoundedFilled.History,
   ) {
-    Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 8.dp)) {
+    Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 8.dp)) {
       SheetAction(
         Icons.RoundedFilled.PlayArrow,
         stringResource(R.string.ui_play),

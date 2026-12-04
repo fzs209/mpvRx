@@ -4,6 +4,19 @@ These notes are written in plain English and focus on what changed for real use.
 
 ## Unreleased
 
+- **Visualizers react to voices:** Every visualizer now responds to singing and speech as well as
+  the beat. Each word sends a ripple through Blob, Galaxy, and Particle, a ring down the Cuboid
+  tunnel, and a lift through the middle of the wavy seekbar, and Blob and Galaxy shift color with
+  the voice. A solo instrument in the vocal range, such as a lead guitar, can also trigger them.
+- **Free visualizer rotation:** Drag Blob or Galaxy to turn it a full 360 degrees in any direction,
+  including over the top and underneath. With reduced motion on, Blob now follows your drags too;
+  only its automatic spin stays off.
+- **Video renderer:** `gpu-next` is on by default when no renderer preference has been saved.
+  Vulkan remains opt-in.
+- **FTP browsing:** Folders with square brackets now show their contents, and files with special
+  characters in their names can be opened from those folders.
+- **Startup stability:** Fixed a crash while checking for updates that was reported with the Coral
+  theme. No theme change is needed.
 - **Predictive back everywhere:** Swiping back previews where it goes on Android 14 and newer: the
   previous screen, the Home tab, the music player collapsing into the mini player, closing player
   sheets, and leaving the player. The new **Back animation style** setting in **Settings →
@@ -21,6 +34,8 @@ These notes are written in plain English and focus on what changed for real use.
 - **Browsing with the mini player:** Folders, playlists, snapshots, network lists, downloads, the
   Secure Folder, and file pickers no longer cut off early. The last item and selection actions stay
   reachable above the mini player.
+- **Rounded browser bars:** The legacy navigation bar is rounded along the top, and browser
+  headers keep their rounded lower corners when you select items.
 - **Folder emblems:** Common folders such as Download, Camera, Movies, Screenshots, WhatsApp,
   Telegram, and Instagram show a faint icon on their folder art. Folders with a custom icon keep it.
 - **More accurate folder counts:** Tree View counts videos that are on storage but not yet indexed by
@@ -37,6 +52,17 @@ These notes are written in plain English and focus on what changed for real use.
   folders by their real location.
 - **Scanning fix:** Only the real `Android/data` folder gets its scanning exception. A folder whose
   name merely starts the same way, such as `Android/database`, skips cache and temp folders as usual.
+- **Lighter animations:** The now-playing bars, loading placeholders, the dimmed backdrop behind
+  player sheets, the blur on nearby lyrics lines, and expand arrows now only redraw while they
+  animate instead of rebuilding their part of the screen every frame. The playlist sheet redraws
+  only the tracks that changed.
+- **Smoother everyday screens:** Lyrics, the lyrics editor, the lyric line under the music controls,
+  the audiobook chapter list, and the audio waveform follow playback without rebuilding the whole
+  screen on every position update. Scrolling no longer rebuilds the navigation bar while its labels
+  slide away, and swiping album art or changing tracks redraws only what moves. Long lists such as
+  downloads, snapshots, fonts, and Jellyfin libraries reuse rows of the same kind. Copy, move, and
+  Secure Folder progress updates about 20 times a second instead of after every 8 KB, so the screen
+  behind the progress dialog stays responsive.
 
 ## 3.2.0 — Playback
 

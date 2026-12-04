@@ -376,7 +376,6 @@ class VideoMetadataCacheRepository(
                             )
                           }
                         }
-                        path to metadata
                       }.onFailure { error ->
                         Log.w(TAG, "Failed to extract metadata for $displayName: ${error.message}")
                       }

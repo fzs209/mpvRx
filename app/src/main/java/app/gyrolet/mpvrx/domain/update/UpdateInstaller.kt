@@ -143,13 +143,15 @@ object UpdateInstaller {
           "Installer session failed; using the system APK installer",
           error,
         )
-        if (sessionId >= 0) runCatching { context.packageManager.packageInstaller.abandonSession(sessionId) }
+        if (sessionId >= 0) {
+          val _ = runCatching { context.packageManager.packageInstaller.abandonSession(sessionId) }
+        }
         manualInstall(context, release, launch = !automatic && App.isInForeground)
       } finally {
         if (!committed &&
           sessionId >= 0
         ) {
-          runCatching { context.packageManager.packageInstaller.abandonSession(sessionId) }
+          val _ = runCatching { context.packageManager.packageInstaller.abandonSession(sessionId) }
         }
       }
     }
@@ -233,7 +235,7 @@ object UpdateInstaller {
     if (current.sessionId >=
       0
     ) {
-      runCatching { context.packageManager.packageInstaller.abandonSession(current.sessionId) }
+      val _ = runCatching { context.packageManager.packageInstaller.abandonSession(current.sessionId) }
     }
     approvalIntent = null
     UpdateWork.update(context) {
@@ -280,7 +282,7 @@ object UpdateInstaller {
     if (current.sessionId >=
       0
     ) {
-      runCatching { context.packageManager.packageInstaller.abandonSession(current.sessionId) }
+      val _ = runCatching { context.packageManager.packageInstaller.abandonSession(current.sessionId) }
     }
     UpdateWork.update(context) {
       it.copy(
