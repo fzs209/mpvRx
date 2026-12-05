@@ -60,7 +60,7 @@ val sideloadDistributions = setOf("standard", "noVulkan", "fongmi")
 // AGP cannot build an app bundle while ABI splits produce multiple APKs (issuetracker 402800800).
 val isBundleBuild =
   gradle.startParameter.taskNames.any { it.substringAfterLast(':').startsWith("bundle") }
-val releaseVersionCode = 306
+val releaseVersionCode = 307
 val versionCodeBandSize = 10_000
 val stableVersionCode = releaseVersionCode * versionCodeBandSize + (versionCodeBandSize - 1)
 // Experimental builds sit in the next band, ordered by commit count, so a stable release, an
@@ -103,7 +103,7 @@ android {
     targetSdk = 36
     // Stable occupies the top of its version band.
     versionCode = stableVersionCode
-    versionName = "3.2.0"
+    versionName = "3.3.0"
 
     vectorDrawables {
       useSupportLibrary = true
@@ -303,6 +303,9 @@ android {
 
   @Suppress("UnstableApiUsage")
   androidResources {
+    // Android 11+ requires resources.arsc to be uncompressed and 4-byte aligned.
+    // AGP's APK packaging/zipalign pipeline aligns the stored entry automatically.
+    noCompress += "arsc"
     generateLocaleConfig = true
   }
 
