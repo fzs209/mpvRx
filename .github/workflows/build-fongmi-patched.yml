@@ -310,9 +310,22 @@ jobs:
           set -euxo pipefail
           aar="mpvlib/app/build/outputs/aar/app-release.aar"
           test -f "$aar"
-          mkdir -p "local-mpvlib/v${VERSION_NAME}"
-          cp "$aar" "local-mpvlib/v${VERSION_NAME}/mpvlib-fongmi-${VERSION_NAME}.aar"
-          ls -lh "local-mpvlib/v${VERSION_NAME}/"
+          # Stage under the mpvlib version the app asks for in its version
+          # catalog, not the version mpvlibAndroid reports for itself: the
+          # two can drift (app 1.1.11 vs mpvlibAndroid 1.1.10 broke build
+          # #78), and Gradle resolves the catalog version from this local
+          # ivy directory. A mismatch is logged, not fatal.
+          app_mpvlib_version="$(python3 -c 'import tomllib; print(tomllib.load(open("gradle/libs.versions.toml", "rb"))["versions"]["mpvlib"])')"
+          test -n "$app_mpvlib_version"
+          echo "mpvlibAndroid reported version: ${VERSION_NAME}"
+          echo "App catalog mpvlib version: ${app_mpvlib_version}"
+          if [[ "$VERSION_NAME" != "$app_mpvlib_version" ]]; then
+            echo "::warning::mpvlib version mismatch: mpvlibAndroid reports ${VERSION_NAME}, app catalog asks for ${app_mpvlib_version}; staging the AAR as ${app_mpvlib_version}."
+          fi
+          echo "APP_MPVLIB_VERSION=${app_mpvlib_version}" >> "$GITHUB_ENV"
+          mkdir -p "local-mpvlib/v${app_mpvlib_version}"
+          cp "$aar" "local-mpvlib/v${app_mpvlib_version}/mpvlib-fongmi-${app_mpvlib_version}.aar"
+          ls -lh "local-mpvlib/v${app_mpvlib_version}/"
 
       - name: Make Gradle wrapper executable
         run: chmod +x ./gradlew
@@ -454,7 +467,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: mpvlib-fongmi-patched-aar-${{ steps.metadata.outputs.short_sha }}
-          path: local-mpvlib/v${{ env.VERSION_NAME }}/mpvlib-fongmi-${{ env.VERSION_NAME }}.aar
+          path: local-mpvlib/v${{ env.APP_MPVLIB_VERSION }}/mpvlib-fongmi-${{ env.APP_MPVLIB_VERSION }}.aar
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
