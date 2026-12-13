@@ -2698,6 +2698,14 @@ class PlayerActivity :
         // leaves the screen (Home, an app switch, Recents, screen-off). It used to keep playing
         // here with no service at all, so it was audible in the background with no notification.
         if (isDeviceScreenOffOrLocked()) rememberResumeAfterUnlockBeforeForcedPause()
+        // Freeze synchronously NOW, before the surface teardown below can seize the native lock
+        // for seconds (GPU teardown stalls on some drivers). The async viewModel.pause() queues
+        // behind that teardown, letting the audio clock run on and the position drift seconds
+        // past the pause point while the user is at Home (#1124). Same synchronous freeze as
+        // silenceAudioOnClose() uses on close; viewModel.pause() still runs for its syncplay
+        // update and audio-focus abandon, and setting pause again is idempotent.
+        PlaybackSession.setPropertyBoolean("pause", true)
+        saveVideoPlaybackState(fileName, immediate = true)
         viewModel.pause()
       } else if (!isBackgroundPlaybackSessionActive && (isUserFinishing || isFinishing)) {
         viewModel.pause()
@@ -5148,9 +5156,6 @@ class PlayerActivity :
   private fun handlePauseStateChange(isPaused: Boolean) {
     if (!isPaused) ensureAudioFocusWhilePlaying()
     updateKeepScreenOn(isPaused)
-    // A paused surface stays visible without submitting frames, so its frame-rate vote is
-    // withdrawn while paused and re-requested on resume (see MPVView.updateFrameRate).
-    if (mpvInitialized && !player.isExiting && !isFinishing) player.updateFrameRate()
     runCatching {
       if (isInPictureInPictureMode) {
         pipHelper.updatePictureInPictureParams()
@@ -5173,9 +5178,6 @@ class PlayerActivity :
    * @param isEof true if end of file reached
    */
   private fun handleEndOfFile(isEof: Boolean) {
-    // At EOF the surface keeps showing the last frame; withdraw its frame-rate vote. A new
-    // file (isEof == false) renegotiates through its container-fps event.
-    if (mpvInitialized && !player.isExiting && !isFinishing) player.updateFrameRate()
     if (!isEof) {
       eofAdvanceJob?.cancel()
       eofAdvanceJob = null

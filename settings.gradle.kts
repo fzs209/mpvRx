@@ -56,6 +56,7 @@ dependencyResolutionManagement {
         includeGroup("com.github.abdallahmehiz")
         includeGroup("com.github.K1rakishou")
         includeGroup("com.github.thegrizzlylabs")
+        includeGroup("com.github.nanihadesuka.LazyColumnScrollbar")
       }
     }
   }
