@@ -92,6 +92,7 @@ import app.gyrolet.mpvrx.utils.media.HttpUtils
 import app.gyrolet.mpvrx.utils.media.MediaInfoParser
 import app.gyrolet.mpvrx.utils.media.ParsedMediaInfo
 import app.gyrolet.mpvrx.utils.media.SubtitleHashUtils
+import app.gyrolet.mpvrx.utils.media.SubtitleNormalizer
 import app.gyrolet.mpvrx.utils.media.fileExtension
 import app.gyrolet.mpvrx.utils.media.resolveSubtitleLookupDirectories
 import app.gyrolet.mpvrx.utils.storage.FileTypeUtils
@@ -4497,8 +4498,31 @@ class PlayerViewModel(
           return@withLock
         }
 
-        withContext(Dispatchers.Main) {
-          PlaybackSession.command("sub-add", mpvPath, mode, fileName)
+        var added =
+          withContext(Dispatchers.Main) {
+            PlaybackSession.addSubtitleTrack(mpvPath, mode, fileName)
+          }
+        if (!added) {
+          // FFmpeg's prober rejects some SRT files (for example a first cue without an index),
+          // so mpv cannot open them. Retry once from a repaired copy instead of failing silently.
+          val normalized = SubtitleNormalizer.normalizeToCache(appContext, uri)
+          if (normalized != null) {
+            app.gyrolet.mpvrx.utils.logging.Log.d(
+              TAG,
+              "sub-add rejected $fileName, retrying with normalized copy",
+            )
+            mpvPathToUriMap[normalized.absolutePath] = uri.toString()
+            added =
+              withContext(Dispatchers.Main) {
+                PlaybackSession.addSubtitleTrack(normalized.absolutePath, mode, fileName)
+              }
+          }
+        }
+        if (!added) {
+          if (!silent) {
+            withContext(Dispatchers.Main) { showToast("Failed to load subtitle") }
+          }
+          return@withLock
         }
 
         // Track external subtitle URI for persistence
@@ -6120,11 +6144,7 @@ class PlayerViewModel(
     queueScrubSeek(target, isFinal = false)
   }
 
-  /**
-   * With precise seeking off (hr-seek=no) an absolute seek to the end lands on the last keyframe,
-   * so the final GOP — often 5-10 s — plays out before end-of-file. A scrub released at the end
-   * seeks exactly instead, like [seekBy], so the file ends at once.
-   */
+  /** A scrub released at the end seeks to 100%, so playback ends at once. */
   private fun reachesMediaEnd(target: Double): Boolean {
     if (!target.isFinite() || isLiveMedia.value) return false
     val loop = _abLoopState.value
@@ -6162,8 +6182,7 @@ class PlayerViewModel(
   }
 
   /**
-   * Ends a swipe (null cancels it). Its live seeks already followed the finger, so mpv seeks again
-   * only if the last step never reached it, or exactly when it was released at the end.
+   * Ends a swipe (null cancels it). Seek exactly to the final target, even between live steps.
    * The thumb stays on the target until mpv lands there.
    */
   fun finishGestureSeek(position: Float?) {
@@ -6231,47 +6250,13 @@ class PlayerViewModel(
 
   private fun launchScrubSeekWorker(): Job =
     viewModelScope.launch(Dispatchers.IO.limitedParallelism(1)) {
-      // The target this scrub last sent to mpv. A new scrub, file or outside seek starts afresh.
-      var lastSent = Double.NaN
-      var sentEpoch = -1L
-      var sentGeneration = -1L
       for (seek in scrubSeeks) {
         try {
-          if (seek.epoch != sentEpoch || seek.generation != sentGeneration) {
-            lastSent = Double.NaN
-            sentEpoch = seek.epoch
-            sentGeneration = seek.generation
-          }
           if (seek.serial != scrubSerial.get()) {
-            // A newer request replaced this one; a replaced final request still ends its scrub.
-            if (seek.isFinal) lastSent = Double.NaN
             continue
           }
-          // Releasing within one step of the last live seek would only replay its decode and freeze the picture.
-          // A release at the end always seeks: the live step landed on a keyframe before it.
-          var needsSeek =
-            seek.target.isFinite() &&
-              (
-                seek.toEnd ||
-                  !seek.isFinal ||
-                  lastSent.isNaN() ||
-                  abs(
-                    seek.target - lastSent,
-                  ) >= SCRUB_SEEK_STEP_SECONDS
-              )
-          if (!needsSeek && seek.isFinal) {
-            // The last live seek was requested within one step of the release target, but where
-            // mpv actually landed can be further away. Wait for that seek to settle and compare
-            // against the landed position, not the requested one, so skipping the release seek
-            // only happens when playback really is already at the target.
-            awaitScrubSeekSettled(seek.serial)
-            val landed = PlaybackSession.getPropertyDouble("time-pos")
-            needsSeek = landed == null || abs(seek.target - landed) >= SCRUB_SEEK_STEP_SECONDS
-          }
+          val needsSeek = seek.target.isFinite()
           // Unlike setting time-pos, `seek` lets mpv show a frame from each spot before taking the next one.
-          // Explicit `exact` overrides the hr-seek preference (precise seeking off): live scrub
-          // steps must land on the requested position, otherwise consecutive slow-scrub steps
-          // inside one GOP all snap to the same keyframe and repeat the identical frame.
           // A seek from another path voids this one; that check runs under the native lock, so this
           // seek can never land after it. A newer scrub target merely follows this one.
           val sent =
@@ -6293,9 +6278,7 @@ class PlayerViewModel(
                   "absolute+exact",
                 )
               }
-          if (sent) lastSent = seek.target
           if (seek.isFinal) {
-            lastSent = Double.NaN
             if (sent || !needsSeek) awaitScrubSeekSettled(seek.serial)
             releaseScrubHold(seek.serial)
           }

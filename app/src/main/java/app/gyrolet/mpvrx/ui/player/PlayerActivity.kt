@@ -776,7 +776,7 @@ class PlayerActivity :
     // change session state, then overlap MPVLib.init() with the remaining Android window setup.
     releaseDetachedBackgroundPlaybackBeforeFreshLaunch()
     startMpvCorePreparation()
-    if (isKnownAudioLaunch(intent)) coverVideoForAudioLoad()
+    if (shouldCoverVideoForAudioLoad(intent)) coverVideoForAudioLoad()
     setContentView(binding.root)
     setupPipHelper()
 
@@ -1144,7 +1144,6 @@ class PlayerActivity :
     val sheetGesture =
       if (mpvInitialized) {
         isReady &&
-          isCurrentPlaybackAudio() &&
           isMiniPlayerEnabled() &&
           !viewModel.areControlsLocked.value &&
           viewModel.sheetShown.value == Sheets.None &&
@@ -1825,8 +1824,12 @@ class PlayerActivity :
           }
           // A forced video layout can display mpv's OSD without a selected video track.
           if (presentation == false && statisticsOnSurface) return@combine true
+          // The cover only hides the outgoing frame while an audio load resolves. Once the video
+          // presentation is explicit it must not outlive that load: nothing changes the
+          // generation when a live session is only re-presented, so keeping the generation check
+          // here would leave the black cover over a real video forever.
           !audioOnly &&
-            generation != hiddenGeneration &&
+            (presentation == false || generation != hiddenGeneration) &&
             voConfigured == true &&
             PlaybackSession.state.value.currentItem
               ?.isDefinitelyAudioOnly() == false &&
@@ -1896,6 +1899,17 @@ class PlayerActivity :
         DeclaredPlaybackMediaKind.AUDIO -> true
         DeclaredPlaybackMediaKind.UNKNOWN -> viewModel.isAudioOnly.value || isCurrentMediaKnownAudio()
       }
+
+  /**
+   * Whether this launch should hide the video output behind the black cover. An audio launch
+   * covers it so the outgoing file's last frame is never shown while audio resolves, but a
+   * launch that explicitly asks for the video presentation (the music player's switch back to
+   * video) must not: it attaches to the live session, and the cover is only released when a
+   * new file loads, so it would hide the video for good.
+   */
+  private fun shouldCoverVideoForAudioLoad(sourceIntent: Intent): Boolean =
+    isKnownAudioLaunch(sourceIntent) &&
+      !sourceIntent.getBooleanExtra(EXTRA_PLAYER_PRESENTATION_VIDEO, false)
 
   private fun coverVideoForAudioLoad() {
     // Never uncover the outgoing file's last frame while an incoming audio file is being resolved.
@@ -4374,8 +4388,8 @@ class PlayerActivity :
     }
   }
 
-  /** Only audio hands off to the browser's mini player. */
-  private fun isMiniPlayerEnabled(): Boolean = isCurrentPlaybackAudio()
+  /** Audio hands off to the browser's mini player, and so does a video presented as audio. */
+  private fun isMiniPlayerEnabled(): Boolean = isCurrentPlaybackAudio() || isAudioPresentationActive()
 
   /**
    * Every start of playback on this screen takes audio focus so other apps pause, including a new
@@ -6540,7 +6554,7 @@ class PlayerActivity :
    */
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
-    if (isKnownAudioLaunch(intent)) coverVideoForAudioLoad()
+    if (shouldCoverVideoForAudioLoad(intent)) coverVideoForAudioLoad()
     val creation = playerCreationJob
     if (creation?.isActive == true) {
       lifecycleScope.launch {
