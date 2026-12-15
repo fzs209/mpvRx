@@ -286,7 +286,16 @@ jobs:
           # never creates. It misses, its tag lookup on the shallow clone
           # fails too, and the reported mpv version falls back to a plain
           # "0.42.0" with the commit and -dirty suffix lost.
-          ./buildall.sh --arch arm64 -n mpv-android
+          attempt=1
+          until ./buildall.sh --arch arm64 -n mpv-android; do
+            if [[ "$attempt" -ge 3 ]]; then
+              echo "mpv-android packaging failed after $attempt attempts"
+              exit 1
+            fi
+            echo "mpv-android packaging attempt $attempt failed; retrying after $((attempt * 60))s"
+            sleep $((attempt * 60))
+            attempt=$((attempt + 1))
+          done
 
       - name: Record mpv core version
         shell: bash
