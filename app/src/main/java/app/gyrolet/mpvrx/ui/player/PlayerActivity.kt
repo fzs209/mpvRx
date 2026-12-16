@@ -495,6 +495,7 @@ class PlayerActivity :
   // A long press on the background button plays this video in the background once, even with
   // the switch off, until the player is on screen again.
   private var backgroundPlaybackOnce = false
+  private var popupPermissionRequestPending = false
   private var screenStateReceiverRegistered = false
   private var mpvInitialized = false // Track MPV initialization state
   private var viewModelHostAttached = false
@@ -1440,10 +1441,10 @@ class PlayerActivity :
       }
       lifecycleScope.launch {
         combine(
-          decoderPreferences.dolbyVisionDirect.changes(),
+          decoderPreferences.dolbyVision.changes(),
           decoderPreferences.mediaCodecEmbed.changes(),
-        ) { dolbyVisionDirect, mediaCodecEmbed ->
-          DolbyVisionDirect.wantsDirectOutput(dolbyVisionDirect, mediaCodecEmbed)
+        ) { mode, mediaCodecEmbed ->
+          DolbyVisionDirect.wantsDirectOutput(decoderPreferences.dolbyVisionOptions(mode).direct, mediaCodecEmbed)
         }.distinctUntilChanged().collect { player.setDolbyVisionDirectOutput(it) }
       }
       lifecycleScope.launch {
@@ -1777,9 +1778,11 @@ class PlayerActivity :
           val switched = withContext(Dispatchers.IO) { player.switchRendererLive() } ?: return@collect
           if (!canIssueMpvCommands()) return@collect
           if (switched) {
-            // Shaders, HDR output and the motion core each depend on the renderer.
+            // Shaders, HDR output, Dolby Vision handling and the motion core each depend on the
+            // renderer: FEL reconstruction in particular only runs on gpu-next/Vulkan.
             player.applyAnime4KShaders()
             viewModel.refreshHdrScreenOutputForCurrentVideo()
+            PlaybackSession.applyDolbyVisionProfile7()
             viewModel.motionInterpolation.refresh()
             applyVideoTransform()
           } else if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
@@ -1930,6 +1933,7 @@ class PlayerActivity :
             isCurrentMediaKnownAudio()
         },
         isVideoLoaded = { isReady },
+        allowAutoEnter = ::allowsAutoEnterPip,
       )
   }
 
@@ -2107,13 +2111,17 @@ class PlayerActivity :
   private fun shouldEnterPipOnNavigation(): Boolean =
     PlayerLifecyclePolicy.shouldEnterPipOnNavigation(
       autoPipEnabled =
-        DeviceFormFactor.supportsPlaybackPictureInPicture(this) && playerPreferences.autoPiPOnNavigation.get(),
+        allowsAutoEnterPip() &&
+          DeviceFormFactor.supportsPlaybackPictureInPicture(this) &&
+          playerPreferences.autoPiPOnNavigation.get(),
       mediaReady = isReady,
       // The music player covers the video; Picture-in-Picture belongs to the video layout.
       isAudioMedia = viewModel.isAudioOnly.value || isCurrentMediaKnownAudio() || isAudioLayoutShown(),
       isActivityUnavailable = isFinishing || isDestroyed || isUserFinishing,
       isAlreadyInPip = isInPictureInPictureMode,
     )
+
+  private fun allowsAutoEnterPip(): Boolean = !backgroundPlaybackOnce && !popupPermissionRequestPending
 
   override fun onWindowFocusChanged(hasFocus: Boolean) {
     super.onWindowFocusChanged(hasFocus)
@@ -2915,7 +2923,8 @@ class PlayerActivity :
   }
 
   private fun onExternalDisplayStateChanged(active: Boolean) {
-    player.surfaceBindingEnabled = !active
+    if (active) mediaPlaybackService?.hidePopupPlayer()
+    player.surfaceBindingEnabled = !active && mediaPlaybackService?.isPopupPlayerOpen != true
     binding.externalDisplayOverlay.visibility = if (active) View.VISIBLE else View.GONE
     if (active) {
       window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -4414,7 +4423,8 @@ class PlayerActivity :
 
   /** A video keeps playing after Home, an app switch or screen-off with the switch on, or once. */
   private fun isBackgroundPlaybackEnabled(): Boolean =
-    isAudioBackgroundPlayback() || playerPreferences.videoBackgroundPlayback.get() || backgroundPlaybackOnce
+    isAudioBackgroundPlayback() || playerPreferences.videoBackgroundPlayback.get() ||
+      backgroundPlaybackOnce || popupPermissionRequestPending
 
   private fun isCurrentPlaybackAudio(): Boolean =
     when (currentDeclaredMediaKind()) {
@@ -4478,7 +4488,11 @@ class PlayerActivity :
       return false
     }
     // The player is on screen again, which ends a one-time background request.
-    backgroundPlaybackOnce = false
+    if (backgroundPlaybackOnce) {
+      mediaPlaybackService?.hidePopupPlayer()
+      backgroundPlaybackOnce = false
+      pipHelper.updatePictureInPictureParams()
+    }
     if (!MediaPlaybackService.activityForeground) {
       MediaPlaybackService.activityForeground = true
       if (viewModel.paused != true) requestAudioFocus()
@@ -8228,6 +8242,7 @@ class PlayerActivity :
    */
   private fun startBackgroundOnPause() {
     if (!mpvInitialized || !ownsPlaybackSession() || isChangingConfigurations) return
+    if (isBackgroundPlaybackSessionActive && mediaPlaybackService?.isPopupPlayerOpen == true) return
     val handsOffOnFinish = isBackgroundPlaybackSessionActive && (isFinishing || isUserFinishing)
     if (!handsOffOnFinish && (isInPictureInPictureMode || isInMultiWindowMode)) return
     val keepsPlaying =
@@ -8320,22 +8335,64 @@ class PlayerActivity :
    */
   fun playInBackgroundOnce() {
     if (!mpvInitialized || !ownsPlaybackSession() || !isReady || isFinishing || isDestroyed) return
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-      val _ =
-        runCatching {
-          setPictureInPictureParams(
-            android.app.PictureInPictureParams
-              .Builder()
-              .setAutoEnterEnabled(false)
-              .build(),
-          )
-        }
+    moveToBackgroundForOnePlayback()
+  }
+
+  internal fun setPopupPermissionRequestPending(pending: Boolean) {
+    popupPermissionRequestPending = pending
+    if (::pipHelper.isInitialized) pipHelper.updatePictureInPictureParams()
+  }
+
+  private fun canOpenPopupPlayer(): Boolean =
+    mpvInitialized && ownsPlaybackSession() && isReady && !isFinishing && !isUserFinishing && !isDestroyed &&
+      playbackActivityStarted && !isDeviceScreenOffOrLocked() && !isInPictureInPictureMode &&
+      externalDisplayManager?.isActive != true && !isAudioLayoutShown() && !isCurrentPlaybackAudio() &&
+      !viewModel.isAudioOnly.value
+
+  internal fun openPopupPlayer() {
+    if (!canOpenPopupPlayer()) {
+      Log.w(TAG, "Popup play requires an active local video player")
+      viewModel.showToast(getString(R.string.popup_play_failed))
+    } else if (!MediaPlaybackService.requestPopupPlayer(this, playbackOwnerToken, PlaybackSession.state.value.generation)) {
+      viewModel.showToast(getString(R.string.popup_play_failed))
     }
+  }
+
+  internal fun ownsPopupRequest(
+    ownerToken: Long,
+    generation: Long,
+  ): Boolean =
+    playbackOwnerToken == ownerToken && PlaybackSession.state.value.generation == generation && canOpenPopupPlayer()
+
+  internal fun setPopupPlayerSurfaceActive(active: Boolean) {
+    if (!mpvInitialized || !ownsPlaybackSession() || isFinishing || isDestroyed) return
+    val allowFullPlayerSurface = !active && externalDisplayManager?.isActive != true
+    if (player.surfaceBindingEnabled == allowFullPlayerSurface) return
+    player.surfaceBindingEnabled = allowFullPlayerSurface
+    if (allowFullPlayerSurface && playbackActivityStarted && MediaPlaybackService.activityForeground) {
+      player.rebindCurrentSurface()
+    }
+  }
+
+  internal fun minimizeForPopupPlayer(
+    ownerToken: Long,
+    generation: Long,
+  ): Boolean {
+    if (!ownsPopupRequest(ownerToken, generation) || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+      return false
+    }
+    if (!moveToBackgroundForOnePlayback()) return false
+    isBackgroundPlaybackSessionActive = true
+    return true
+  }
+
+  private fun moveToBackgroundForOnePlayback(): Boolean {
     backgroundPlaybackOnce = true
-    if (!moveTaskToBack(true)) {
-      backgroundPlaybackOnce = false
-      if (::pipHelper.isInitialized) pipHelper.updatePictureInPictureParams()
-    }
+    pipHelper.updatePictureInPictureParams()
+    if (moveTaskToBack(true)) return true
+    backgroundPlaybackOnce = false
+    pipHelper.updatePictureInPictureParams()
+    return false
   }
 
   /**

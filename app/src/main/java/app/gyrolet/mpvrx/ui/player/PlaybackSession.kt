@@ -30,6 +30,7 @@ import app.gyrolet.mpvrx.preferences.AdvancedPreferences
 import app.gyrolet.mpvrx.preferences.AudioChannels
 import app.gyrolet.mpvrx.preferences.AudioPreferences
 import app.gyrolet.mpvrx.preferences.DecoderPreferences
+import app.gyrolet.mpvrx.preferences.DolbyVisionFel
 import app.gyrolet.mpvrx.preferences.MpvConfigControlledFeatures
 import app.gyrolet.mpvrx.preferences.MpvConfigOverridePolicy
 import app.gyrolet.mpvrx.preferences.PlayerPreferences
@@ -552,7 +553,6 @@ object PlaybackSession : MPVLib.EventObserver {
    * Ambient and the album art, instead of into the video Surface underneath them.
    */
   internal val osdOverlayAttached: StateFlow<Boolean> = osdOverlayAttachedState.asStateFlow()
-  private var appliedDolbyVisionOutput: String? = null
 
   // The hwdec value in effect before the Profile 7 guard downgraded it, and the downgraded value
   // it applied, so a later file can restore the preferred decoder or adopt a user change (#1120).
@@ -840,6 +840,7 @@ object PlaybackSession : MPVLib.EventObserver {
             .getPropertyString("vo")
             ?.takeIf { it.isNotBlank() && it != "null" }
             ?.let { desiredVideoOutput = it }
+          if (DolbyVisionDirect.isBuildSupported) applyDolbyVisionProfile7Locked()
           MPVLib.setPropertyString("vo", "null")
           MPVLib.setPropertyString("force-window", "no")
           MPVLib.setPropertyString("idle", "yes")
@@ -1169,11 +1170,11 @@ object PlaybackSession : MPVLib.EventObserver {
   }
 
   private fun setDolbyVisionOutputLocked(output: String) {
-    if (appliedDolbyVisionOutput == output) return
-    if (!MpvConfigOverridePolicy.isOwnedByMpvConf("android-dolby-vision-output")) {
+    if (!MpvConfigOverridePolicy.isOwnedByMpvConf("android-dolby-vision-output") &&
+      MPVLib.getPropertyString("android-dolby-vision-output") != output
+    ) {
       MPVLib.setPropertyString("android-dolby-vision-output", output)
     }
-    appliedDolbyVisionOutput = output
     applyDolbyVisionProfile7Locked()
   }
 
@@ -1182,15 +1183,48 @@ object PlaybackSession : MPVLib.EventObserver {
     withCore(Unit) { if (DolbyVisionDirect.isBuildSupported) applyDolbyVisionProfile7Locked() }
   }
 
+  private fun dolbyVisionDirectOutputLocked(): Boolean =
+    DolbyVisionDirect.isBuildSupported && MPVLib.getPropertyString("android-dolby-vision-output") == "direct"
+
+  private fun canReconstructFelLocked(
+    direct: Boolean,
+    zeroCopy: Boolean,
+  ): Boolean =
+    !direct && zeroCopy && desiredVideoOutput == "gpu-next" && MPVLib.getPropertyString("gpu-api") == "vulkan"
+
+  private fun dolbyVisionFelActiveLocked(direct: Boolean): Boolean =
+    DolbyVisionDirect.isBuildSupported &&
+      MPVLib.getPropertyString("android-dovi-fel").isFelModeEnabled() &&
+      canReconstructFelLocked(direct, hwdecUsesZeroCopyMediaCodec(MPVLib.getPropertyString("hwdec")))
+
+  private fun String?.isFelModeEnabled(): Boolean = this == "auto" || this == "require"
+
   private fun applyDolbyVisionProfile7Locked() {
-    if (MpvConfigOverridePolicy.isOwnedByMpvConf("demuxer-dovi-profile7")) return
-    val direct = appliedDolbyVisionOutput == "direct"
-    val zeroCopyMediaCodec =
-      !direct && hwdecUsesZeroCopyMediaCodec(MPVLib.getPropertyString("hwdec"))
-    MPVLib.setPropertyString(
-      "demuxer-dovi-profile7",
-      decoderPreferences.doviProfile7.get().mpvValueFor(direct, zeroCopyMediaCodec),
-    )
+    val profileOption = "demuxer-dovi-profile7"
+    val felOption = "android-dovi-fel"
+    val profileOwned = MpvConfigOverridePolicy.isOwnedByMpvConf(profileOption)
+    val felOwned = MpvConfigOverridePolicy.isOwnedByMpvConf(felOption)
+    val (_, profile, fel) = decoderPreferences.dolbyVisionOptions()
+    val explicitProfile = if (profileOwned) MPVLib.getPropertyString(profileOption) else profile.mpvValue
+    val direct = dolbyVisionDirectOutputLocked()
+    val zeroCopy = hwdecUsesZeroCopyMediaCodec(MPVLib.getPropertyString("hwdec"))
+    val supportsFel = canReconstructFelLocked(direct, zeroCopy)
+    val currentFel = MPVLib.getPropertyString(felOption)
+    val resolvedFel =
+      if (supportsFel && fel.supportsProfile7(explicitProfile)) {
+        fel.mpvValue
+      } else {
+        DolbyVisionFel.Off.mpvValue
+      }
+    if (!profileOwned) {
+      val effectiveFel = if (felOwned) currentFel else resolvedFel
+      val felActive = supportsFel && effectiveFel.isFelModeEnabled()
+      val resolvedProfile = profile.mpvValueFor(direct, zeroCopy, felActive)
+      if (MPVLib.getPropertyString(profileOption) != resolvedProfile) {
+        MPVLib.setPropertyString(profileOption, resolvedProfile)
+      }
+    }
+    if (!felOwned && resolvedFel != currentFel) MPVLib.setPropertyString(felOption, resolvedFel)
   }
 
   /** Whether an `hwdec` list starts hardware decoding with zero-copy MediaCodec buffers. */
@@ -1219,7 +1253,8 @@ object PlaybackSession : MPVLib.EventObserver {
    * (mpv-player/mpv#18937), so a Profile 7 file loaded on the GPU is downgraded for its duration
    * and the preferred hardware decoder is restored for the next file. Dolby Vision direct output
    * and MediaCodec embed hand the track to MediaCodec itself and are left alone, as is an `hwdec`
-   * owned by mpv.conf.
+   * owned by mpv.conf. FEL reconstruction ([dolbyVisionFelActiveLocked]) is left alone too: it
+   * pairs the layers through zero-copy MediaCodec itself.
    */
   private fun applyDolbyVisionProfile7HwdecGuardLocked() {
     if (MpvConfigOverridePolicy.isOwnedByMpvConf("hwdec")) return
@@ -1238,9 +1273,15 @@ object PlaybackSession : MPVLib.EventObserver {
     val preferredHwdec =
       preferredHwdecForDolbyVisionGuard ?: currentHwdec.also { preferredHwdecForDolbyVisionGuard = it }
     val downgradedHwdec = preferredHwdec.downgradeZeroCopyMediaCodec()
-    val directOrEmbed = appliedDolbyVisionOutput == "direct" || MediaCodecEmbed.isActive()
+    val direct = dolbyVisionDirectOutputLocked()
+    // FEL reconstruction decodes both layers through zero-copy MediaCodec by design, and mpv
+    // falls back to a compatible mode itself when a route fails, so copying frames out would
+    // only disable it.
     val wantsCopy =
-      !directOrEmbed && downgradedHwdec != null && selectedVideoTrackIsDolbyVisionProfile7Locked()
+      !direct && !MediaCodecEmbed.isActive() &&
+        !dolbyVisionFelActiveLocked(direct) &&
+        downgradedHwdec != null &&
+        selectedVideoTrackIsDolbyVisionProfile7Locked()
     if (wantsCopy) {
       if (currentHwdec != downgradedHwdec) {
         Log.i(
@@ -1769,7 +1810,6 @@ object PlaybackSession : MPVLib.EventObserver {
     attachedSurfaceOwner = null
     attachedOsdOwner = null
     osdOverlayAttachedState.value = false
-    appliedDolbyVisionOutput = null
     preferredHwdecForDolbyVisionGuard = null
     downgradedHwdecForDolbyVisionGuard = null
     managesUserScripts = false
@@ -2918,7 +2958,7 @@ object PlaybackSession : MPVLib.EventObserver {
     MPVLib.setPropertyDouble("speed", speed.coerceIn(0.1f, 4f).toDouble())
   }
 
-  fun startSleepTimer(seconds: Int) =
+  fun startSleepTimer(seconds: Int, waitForCurrentEnd: Boolean = false) =
     withCore(Unit) {
       clearSleepTimerLocked()
       if (seconds <= 0 || _state.value.currentItem == null) return@withCore
@@ -2934,7 +2974,11 @@ object PlaybackSession : MPVLib.EventObserver {
                 _sleepTimerRemaining.value = ((remaining + 999L) / 1_000L).toInt()
                 if (remaining == 0L) {
                   sleepTimerJob = null
-                  finishSleepTimerLocked()
+                  // With wait-for-end, expiry only arms the end-of-current-file pause; the EOF
+                  // handlers then stop instead of advancing when this file finishes.
+                  if (!waitForCurrentEnd || !deferSleepTimerToCurrentEndLocked()) {
+                    finishSleepTimerLocked()
+                  }
                 }
                 remaining == 0L
               }
@@ -2943,6 +2987,27 @@ object PlaybackSession : MPVLib.EventObserver {
           }
         }
     }
+
+  /** True when mpv is already at (or past) the end of the current file, so no EOF will fire again. */
+  private fun isAtCurrentFileEndLocked(): Boolean {
+    val current = _state.value
+    return current.phase != PlaybackPhase.LOADING &&
+      MPVLib.getPropertyBoolean("eof-reached") == true &&
+      MPVLib.getPropertyDouble("duration")?.let { duration ->
+        duration > 0 && isAtFileEnd(duration, MPVLib.getPropertyDouble("time-pos") ?: 0.0)
+      } == true
+  }
+
+  /**
+   * Arms the deferred pause used when a timed sleep timer expires with wait-for-end enabled.
+   * Returns false when already at the file end (or nothing is loaded), where the caller must
+   * finish immediately because the EOF handler will not run again for this file.
+   */
+  private fun deferSleepTimerToCurrentEndLocked(): Boolean {
+    if (_state.value.currentItem == null || isAtCurrentFileEndLocked()) return false
+    _sleepAtSongEnd.value = true
+    return true
+  }
 
   fun startSleepTimerAtSongEnd() =
     withCore(Unit) {
@@ -2954,12 +3019,7 @@ object PlaybackSession : MPVLib.EventObserver {
         return@withCore
       }
       clearSleepTimerLocked()
-      if (current.phase != PlaybackPhase.LOADING &&
-        MPVLib.getPropertyBoolean("eof-reached") == true &&
-        MPVLib.getPropertyDouble("duration")?.let { duration ->
-          duration > 0 && isAtFileEnd(duration, MPVLib.getPropertyDouble("time-pos") ?: 0.0)
-        } == true
-      ) {
+      if (isAtCurrentFileEndLocked()) {
         sleepTimerEofGeneration = current.generation
         finishSleepTimerLocked()
       } else {

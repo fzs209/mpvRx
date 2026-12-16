@@ -355,9 +355,17 @@
   <string name="renderer_build_notice_unsupported_device">Using OpenGL; this device lacks Vulkan 1.3.</string>
   <string name="pref_decoder_yuv420p_title">Use YUV420P pixel format</string>
   <string name="pref_decoder_yuv420p_summary">May fix black screens or improve speed, with reduced quality.</string>
+  <string name="pref_decoder_dolby_vision_title">Dolby Vision</string>
+  <string name="pref_decoder_dovi_recommended">Automatic (recommended)</string>
+  <string name="pref_decoder_dovi_direct">Direct playback</string>
+  <string name="pref_decoder_dovi_hdr10">HDR10 fallback for Profile 7</string>
+  <string name="pref_decoder_dovi_legacy">Previous custom settings</string>
+  <string name="pref_decoder_dovi_embed">MediaCodec embed sends video directly to the display.</string>
   <string name="pref_decoder_dolby_vision_direct_title">Dolby Vision passthrough</string>
   <string name="pref_decoder_dolby_vision_direct_summary">The phone decodes Dolby Vision itself</string>
   <string name="pref_decoder_dolby_vision_direct_needs_surface">Unavailable while Liquid Glass draws the video</string>
+  <string name="pref_decoder_dovi_no_decoder">This device does not report a Dolby Vision decoder.</string>
+  <string name="pref_decoder_dovi_direct_needs_hwdec">Turn on hardware decoding to use direct playback.</string>
   <string name="pref_decoder_dovi_p7_title">Dolby Vision Profile 7</string>
   <string name="pref_decoder_dovi_p7_auto">Automatic</string>
   <string name="pref_decoder_dovi_p7_preserve">Keep enhancement layer</string>
@@ -682,6 +690,8 @@
   <string name="timer_one_hour_short">1 hr</string>
   <string name="timer_custom">Custom</string>
   <string name="timer_end_of_song">End of song</string>
+  <string name="timer_end_of_video">End of current video</string>
+  <string name="timer_wait_for_current_video">Wait for current video to finish</string>
   <string name="timer_turn_off">Turn off timer</string>
   <string name="toast_sleep_timer_ended">Sleep timer ended</string>
   <string name="volume_slider_absolute_value" translatable="false">%d</string>
@@ -960,6 +970,8 @@
   <string name="pref_section_overlays">Gesture &amp; Action Overlays</string>
   <string name="pref_app_toasts_title">App toasts</string>
   <string name="pref_app_toasts_summary">Show pop-up messages across the app</string>
+  <string name="pref_system_toasts_title">System toasts</string>
+  <string name="pref_system_toasts_summary">Use the Android system toast instead of the in-app toast</string>
   <string name="pref_volume_overlay_title">Volume slider overlay</string>
   <string name="pref_volume_overlay_summary">Show the vertical volume pill while swiping for volume</string>
   <string name="pref_brightness_overlay_title">Brightness slider overlay</string>
@@ -1968,6 +1980,12 @@
   <string name="ui_moved_to_private_space">Moved to Private Space</string>
   <string name="ui_cast">Cast</string>
   <string name="ui_mpv_documentation">mpv Documentation</string>
+  <string name="mpv_help_all_native_builds">All Android builds</string>
+  <string name="mpv_help_fongmi_build">FongMi and Google Play</string>
+  <string name="mpv_help_other_native_build">Not in this build: %1$s</string>
+  <string name="mpv_help_host_only">For Android host integration; do not paste into a config file.</string>
+  <string name="mpv_help_sources_offline">Bundled mpv manual + Android extensions</string>
+  <string name="mpv_help_sources_updated">Upstream mpv (%1$s) + Android extensions</string>
   <string name="ui_search_commands_options_properties">Search commands, options, properties...</string>
   <string name="ui_no_results_found">No results found</string>
   <string name="ui_no_android">No Android</string>
@@ -3457,5 +3475,16 @@
   <string name="floating_lyrics_dismiss">Hide until mpvRx is reopened</string>
   <string name="floating_lyrics_turn_off">Turn off floating lyrics</string>
   <string name="floating_lyrics_never">Never</string>
+  <string name="popup_play_title">Popup play</string>
+  <string name="popup_play_permission_title">Display over other apps</string>
+  <string name="popup_play_permission_text">Popup play shows the video in a floating window over other apps so it keeps playing while you use them.</string>
+  <string name="popup_play_failed">Could not open the popup player</string>
+  <string name="popup_play_expand_failed">Could not return to the full player</string>
+  <string name="popup_play_expand">Open full player</string>
+  <string name="popup_play_close">Close popup</string>
+  <string name="popup_play_play">Play</string>
+  <string name="popup_play_pause">Pause</string>
+  <string name="popup_play_toggle_controls">Show or hide popup controls</string>
+  <string name="popup_play_seek">Seek playback</string>
   <string name="toast_media_file_missing">This file no longer exists; the list will refresh.</string>
 </resources>

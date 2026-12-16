@@ -98,7 +98,7 @@ class MPVView(
   // Vision tracks while the OSD layer is attached.
   private var dolbyVisionDirectOutput =
     DolbyVisionDirect.wantsDirectOutput(
-      decoderPreferences.dolbyVisionDirect.get(),
+      decoderPreferences.dolbyVisionOptions().direct,
       decoderPreferences.mediaCodecEmbed.get(),
     )
   private var surfaceRecovery: Runnable? = null
@@ -532,13 +532,9 @@ class MPVView(
         "android-vulkan-aimagereader-backend",
         decoderPreferences.vulkanFrameImport.get().mpvValue,
       )
-      PlaybackSession.setOptionString(
-        "demuxer-dovi-profile7",
-        decoderPreferences.doviProfile7.get().mpvValueFor(
-          directOutput = false,
-          zeroCopyMediaCodec = !mediaCodecEmbed && hwdecMode.split(',').any { it.trim() == "mediacodec" },
-        ),
-      )
+      // FongMi's mpv only supplies the HLS MIME type after an extended M3U header, which keeps
+      // probing intact for every other input.
+      PlaybackSession.setOptionString("demuxer-lavf-hls-hint", "yes")
       // postInitOptions loads the user scripts itself, so they can be unloaded again live.
       PlaybackSession.setOptionString("load-scripts", "no")
     }
@@ -840,12 +836,10 @@ class MPVView(
 
   private fun ensureOsdSurfaceAttached() {
     val surface = osdSurface ?: return
-    if (isExiting ||
-      !surfaceBindingEnabled ||
-      !renderCallbacksEnabled ||
-      !surface.isValid ||
-      PlaybackSession.isOsdSurfaceAttachedTo(this)
-    ) {
+    if (isExiting || !surfaceBindingEnabled || !renderCallbacksEnabled || !surface.isValid) return
+    val useDirectOutput = dolbyVisionDirectOutput && !isTextureSurface
+    if (PlaybackSession.isOsdSurfaceAttachedTo(this)) {
+      PlaybackSession.setOsdDolbyVisionDirect(owner = this, direct = useDirectOutput)
       return
     }
     PlaybackSession.bindOsdSurface(
@@ -853,7 +847,7 @@ class MPVView(
       osdSurfaceWidth,
       osdSurfaceHeight,
       owner = this,
-      dolbyVisionDirect = dolbyVisionDirectOutput,
+      dolbyVisionDirect = useDirectOutput,
     )
   }
 
@@ -861,7 +855,9 @@ class MPVView(
   internal fun setDolbyVisionDirectOutput(enabled: Boolean) {
     if (dolbyVisionDirectOutput == enabled) return
     dolbyVisionDirectOutput = enabled
-    if (renderCallbacksEnabled && !isExiting) PlaybackSession.setOsdDolbyVisionDirect(owner = this, direct = enabled)
+    if (renderCallbacksEnabled && !isExiting) {
+      PlaybackSession.setOsdDolbyVisionDirect(owner = this, direct = enabled && !isTextureSurface)
+    }
   }
 
   override fun onOsdSurfaceAvailable(

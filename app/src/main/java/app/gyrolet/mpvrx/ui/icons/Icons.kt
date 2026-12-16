@@ -521,5 +521,7 @@ object Icons {
     @DrawableRes val Stop = MaterialSymbolsR.drawable.materialsymbols_ic_stop_rounded_filled
 
     @DrawableRes val Close = MaterialSymbolsR.drawable.materialsymbols_ic_close_rounded_filled
+
+    @DrawableRes val Fullscreen = MaterialSymbolsR.drawable.materialsymbols_ic_fullscreen_rounded_filled
   }
 }

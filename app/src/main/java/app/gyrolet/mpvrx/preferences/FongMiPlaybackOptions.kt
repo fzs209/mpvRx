@@ -25,14 +25,14 @@ enum class VulkanFrameImport(
 
 /** FongMi build: Dolby Vision Profile 7 handling (`--demuxer-dovi-profile7`). */
 enum class DolbyVisionProfile7(
-  @StringRes val titleRes: Int,
   /** Null follows the output: matched to the phone's decoders for direct output, kept for the GPU renderer. */
   val mpvValue: String?,
 ) {
-  Automatic(R.string.pref_decoder_dovi_p7_auto, null),
-  Preserve(R.string.pref_decoder_dovi_p7_preserve, "preserve"),
-  Hdr10(R.string.pref_decoder_dovi_p7_hdr10, "hdr10"),
-  Profile81(R.string.pref_decoder_dovi_p7_p81, "p81"),
+  Automatic(null),
+  Preserve("preserve"),
+  Hdr10("hdr10"),
+  Profile81("p81"),
+  AutoHdr10("auto-hdr10"),
   ;
 
   /**
@@ -43,15 +43,61 @@ enum class DolbyVisionProfile7(
    * Vision enhancement layer is unavailable") and the output thread can crash (#1120). Automatic
    * then strips the track to its HDR10 base layer, which plays everywhere. Explicit choices are
    * kept as picked; the session guard copies Profile 7 frames instead (see PlaybackSession).
+   *
+   * With FEL reconstruction active ([felActive]) the enhancement layer arrives through a second
+   * MediaCodec decoder instead, so Automatic keeps it (`preserve`) and lets mpv reopen the file
+   * in a compatible mode itself when the FEL route is unavailable.
    */
   fun mpvValueFor(
     directOutput: Boolean,
     zeroCopyMediaCodec: Boolean = false,
+    felActive: Boolean = false,
   ): String =
     mpvValue
       ?: when {
         directOutput -> "auto"
+        felActive -> "preserve"
         zeroCopyMediaCodec -> "hdr10"
         else -> "preserve"
       }
+}
+
+/**
+ * FongMi build: dual MediaCodec Dolby Vision Profile 7 FEL reconstruction (`--android-dovi-fel`).
+ *
+ * Needs `gpu-next` with Vulkan, zero-copy MediaCodec decoding and configured (non-direct) Dolby
+ * Vision output; anywhere else mpvRx forces this off. `auto` tries native Profile 7, then Vulkan
+ * FEL, then reopens the file as Profile 8.1/HDR10; `require` fails playback when FEL is
+ * unavailable.
+ */
+enum class DolbyVisionFel(
+  val mpvValue: String,
+) {
+  Off("no"),
+  Auto("auto"),
+  Require("require"),
+  ;
+
+  fun supportsProfile7(option: String?): Boolean =
+    when (this) {
+      Off -> true
+      Auto -> option != "hdr10" && option != "p81"
+      Require -> option == null || option == "preserve"
+    }
+}
+
+internal data class DolbyVisionOptions(
+  val direct: Boolean = false,
+  val profile7: DolbyVisionProfile7 = DolbyVisionProfile7.Automatic,
+  val fel: DolbyVisionFel = DolbyVisionFel.Off,
+)
+
+internal enum class DolbyVisionMode(
+  @StringRes val titleRes: Int,
+  val options: DolbyVisionOptions?,
+) {
+  Automatic(R.string.pref_decoder_dovi_recommended, DolbyVisionOptions()),
+  Direct(R.string.pref_decoder_dovi_direct, DolbyVisionOptions(direct = true)),
+  Hdr10(R.string.pref_decoder_dovi_hdr10, DolbyVisionOptions(profile7 = DolbyVisionProfile7.Hdr10)),
+  Legacy(R.string.pref_decoder_dovi_legacy, null),
 }
