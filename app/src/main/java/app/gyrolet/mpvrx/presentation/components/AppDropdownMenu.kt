@@ -27,6 +27,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.PopupProperties
+import app.gyrolet.mpvrx.ui.frosted.frostedEffectActive
+import app.gyrolet.mpvrx.ui.frosted.frostedGlass
 import app.gyrolet.mpvrx.ui.theme.AppConnectedControlShapeTokens
 import app.gyrolet.mpvrx.ui.theme.ConnectedLayout
 import app.gyrolet.mpvrx.ui.theme.animatedConnectedContainerColor
@@ -48,18 +50,23 @@ fun AppDropdownMenu(
   border: BorderStroke? = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
   content: @Composable ColumnScope.() -> Unit,
 ) {
+  val frosted = frostedEffectActive()
   androidx.compose.material3.DropdownMenu(
     expanded = expanded,
     onDismissRequest = onDismissRequest,
-    modifier = modifier.heightIn(max = AppComboBoxDefaults.MenuMaxHeight).widthIn(min = 200.dp, max = 320.dp),
+    modifier =
+      modifier
+        .heightIn(max = AppComboBoxDefaults.MenuMaxHeight)
+        .widthIn(min = 200.dp, max = 320.dp)
+        .then(if (frosted) Modifier.frostedGlass(shape, containerColor) else Modifier),
     offset = offset,
     scrollState = scrollState,
     properties = properties,
     shape = shape,
-    containerColor = containerColor,
-    tonalElevation = tonalElevation,
+    containerColor = if (frosted) Color.Transparent else containerColor,
+    tonalElevation = if (frosted) 0.dp else tonalElevation,
     shadowElevation = shadowElevation,
-    border = border,
+    border = if (frosted) null else border,
     content = content,
   )
 }

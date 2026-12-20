@@ -155,7 +155,8 @@ object LiquidGlassPreferencesScreen : ScrollableSettingsScreen {
                   PreferenceCard {
                     SwitchPreference(
                       value = enabled && supported,
-                      onValueChange = preferences.liquidGlassEnabled::set,
+                      // Enabling Liquid Glass first disables the Frosted effect.
+                      onValueChange = { preferences.setLiquidGlassEnabled(it) },
                       title = { Text(stringResource(R.string.pref_appearance_liquid_glass_title)) },
                       summary = {
                         Text(

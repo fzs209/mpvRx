@@ -422,6 +422,30 @@ object AppearancePreferencesScreen : ScrollableSettingsScreen {
 
                     PreferenceDivider()
 
+                    val frostedEffectEnabled by preferences.frostedEffectEnabled.collectAsState()
+                    SwitchPreference(
+                      modifier = Modifier.settingsSearchTarget(R.string.pref_appearance_frosted_effect_title),
+                      value = frostedEffectEnabled,
+                      // Enabling Frosted first disables Liquid Glass (mutually exclusive).
+                      onValueChange = { preferences.setFrostedEffectEnabled(it) },
+                      title = {
+                        Text(
+                          text = stringResource(id = R.string.pref_appearance_frosted_effect_title),
+                        )
+                      },
+                      summary = {
+                        Text(
+                          text =
+                            stringResource(
+                              id = R.string.pref_appearance_frosted_effect_summary,
+                            ),
+                          color = MaterialTheme.colorScheme.outline,
+                        )
+                      },
+                    )
+
+                    PreferenceDivider()
+
                     val useSystemFont by preferences.useSystemFont.collectAsState()
                     val googleFontFamily by preferences.googleFontFamily.collectAsState()
                     val activeFontName =

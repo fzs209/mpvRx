@@ -32,6 +32,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
+import app.gyrolet.mpvrx.ui.frosted.frostedEffectActive
+import app.gyrolet.mpvrx.ui.frosted.frostedGlass
 import app.gyrolet.mpvrx.ui.theme.AppConnectedShapeTokens
 import app.gyrolet.mpvrx.ui.theme.ConnectedLayout
 import app.gyrolet.mpvrx.ui.theme.appDialogEnter
@@ -66,13 +68,24 @@ fun AppAlertDialog(
   val hasHeader = title != null || icon != null
   val sections = (if (hasHeader) 1 else 0) + (if (text != null) 1 else 0) + 1
   val bodyIndex = if (hasHeader) 1 else 0
+  // Frosted: the shell's gradient fill + lit rim replace the opaque surface and its border.
+  val frosted = frostedEffectActive()
+  val effectiveContainerColor = if (frosted) Color.Transparent else containerColor
   BasicAlertDialog(onDismissRequest = onDismissRequest, modifier = modifier, properties = properties) {
     Surface(
-      modifier = Modifier.appDialogEnter(),
+      modifier =
+        Modifier.appDialogEnter().then(
+          if (frosted) Modifier.frostedGlass(shape, containerColor) else Modifier,
+        ),
       shape = shape,
-      color = containerColor,
-      border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.45f)),
-      tonalElevation = tonalElevation,
+      color = effectiveContainerColor,
+      border =
+        if (frosted) {
+          null
+        } else {
+          BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.45f))
+        },
+      tonalElevation = if (frosted) 0.dp else tonalElevation,
     ) {
       Column(
         modifier = Modifier.widthIn(min = 280.dp, max = 560.dp).heightIn(max = maximumHeight).padding(8.dp),
@@ -82,7 +95,7 @@ fun AppAlertDialog(
           Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = rememberConnectedShape(0, sections, ConnectedLayout.Vertical),
-            color = containerColor,
+            color = effectiveContainerColor,
             contentColor = titleContentColor,
           ) {
             Row(
@@ -113,7 +126,7 @@ fun AppAlertDialog(
           Surface(
             modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
             shape = rememberConnectedShape(bodyIndex, sections, ConnectedLayout.Vertical),
-            color = containerColor,
+            color = effectiveContainerColor,
             contentColor = textContentColor,
           ) {
             Box(Modifier.padding(20.dp)) {
@@ -124,7 +137,7 @@ fun AppAlertDialog(
         Surface(
           modifier = Modifier.fillMaxWidth(),
           shape = rememberConnectedShape(sections - 1, sections, ConnectedLayout.Vertical),
-          color = containerColor,
+          color = effectiveContainerColor,
         ) {
           if (singleRowActions) {
             // Keep Cancel beside split confirmations while their status label changes width.

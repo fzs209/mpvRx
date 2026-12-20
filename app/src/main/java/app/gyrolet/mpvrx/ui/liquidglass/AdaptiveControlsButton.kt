@@ -59,6 +59,8 @@ import app.gyrolet.mpvrx.ui.player.controls.components.playerButtonContentColor
 import app.gyrolet.mpvrx.ui.player.controls.components.stableNumericWidth
 import app.gyrolet.mpvrx.ui.player.controls.components.tvFocusHighlight
 import app.gyrolet.mpvrx.ui.player.controls.components.withTabularDigits
+import app.gyrolet.mpvrx.ui.frosted.frostedEffectActive
+import app.gyrolet.mpvrx.ui.frosted.frostedGlass
 import app.gyrolet.mpvrx.ui.theme.AppMotion
 import app.gyrolet.mpvrx.ui.theme.appPressFeedback
 import app.gyrolet.mpvrx.ui.theme.spacing
@@ -179,6 +181,7 @@ fun AdaptiveControlsContainer(
   content: @Composable RowScope.() -> Unit,
 ) {
   val liquidGlassEnabled = liquidGlassActive()
+  val frostedEnabled = frostedEffectActive()
   val clickEvent = LocalPlayerButtonsClickEvent.current
   val interactionSource = remember { MutableInteractionSource() }
   val reduceMotion = AppMotion.playerReducedMotion()
@@ -218,6 +221,15 @@ fun AdaptiveControlsContainer(
   val glassLayerAlpha = PlayerButtonAlpha.glassLayer(backgroundLevel)
   val controlModifier =
     modifier
+      // Frosted effect: gradient fill + lit rim behind the plain button surface below.
+      // Skipped at a 0 background level, where the user asked for fully clear buttons.
+      .then(
+        if (frostedEnabled && useGlass && !borderless && resolvedSurface.alpha > 0f) {
+          Modifier.frostedGlass(buttonShape, resolvedSurface)
+        } else {
+          Modifier
+        },
+      )
       // LiquidButton already clips its glass to the capsule. Clipping again here, over the larger
       // minimum touch target, would cut its drop shadow into a hard-edged halo.
       .tvFocusHighlight(buttonShape, isInteractive && enabled, clipToShape = !renderLiquidGlass)
@@ -258,7 +270,7 @@ fun AdaptiveControlsContainer(
     Surface(
       shape = buttonShape,
       color =
-        if (borderless || !useGlass) {
+        if (borderless || !useGlass || frostedEnabled) {
           Color.Transparent
         } else {
           resolvedSurface
@@ -266,8 +278,9 @@ fun AdaptiveControlsContainer(
       contentColor = animatedContentTint,
       tonalElevation = 0.dp,
       shadowElevation = 0.dp,
+      // The frosted rim is drawn by frostedGlass in controlModifier; no plain border.
       border =
-        if (borderless || !useGlass) {
+        if (borderless || !useGlass || frostedEnabled) {
           null
         } else {
           BorderStroke(1.dp, playerButtonBorderColor())

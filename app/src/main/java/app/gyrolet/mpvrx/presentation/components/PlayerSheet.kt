@@ -149,9 +149,11 @@ fun PlayerSheet(
 ) {
   val window = sheetWindow()
   val television = window.television
-  val liquidGlassEnabled = playerGlassSurfaceEnabled()
+  // Liquid Glass (sampled backdrop) or the cheap Frosted effect both frost the sheet;
+  // playerGlassSurface picks the renderer and never samples for Frosted-only mode.
+  val glassSurfaceEnabled = playerGlassSurfaceEnabled()
   val playerBackdrop = LocalKyantPlayerBackdrop.current
-  val isFrosted = useFrostedGlass && liquidGlassEnabled
+  val isFrosted = useFrostedGlass && glassSurfaceEnabled
   // TV/remote: request focus INTO the sheet content when it opens, so the D-pad can navigate/select
   // its rows instead of being trapped behind the (hidden) first-layer player controls. Ported from
   // mpvEx-TV; rememberTvInitialFocusRequester retries across the entrance animation and is TV-gated.

@@ -13,6 +13,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import app.gyrolet.mpvrx.preferences.AppearancePreferences
 import app.gyrolet.mpvrx.preferences.preference.collectAsState
+import app.gyrolet.mpvrx.ui.frosted.frostedEffectActive
+import app.gyrolet.mpvrx.ui.frosted.frostedGlass
 import app.gyrolet.mpvrx.ui.liquidglass.drawCapsuleTint
 import app.gyrolet.mpvrx.ui.liquidglass.liquidGlassEffects
 import app.gyrolet.mpvrx.ui.liquidglass.outsideShadow
@@ -68,7 +70,15 @@ fun LiquidGlassEditingBarSurface(
         onDrawSurface = { drawCapsuleTint(settings.surfaceColor(glassColor)) },
       )
     } else {
-      Modifier.outsideShadow(shape, radius = 8.dp).clip(shape).background(fallbackColor)
+      Modifier
+        .outsideShadow(shape, radius = 8.dp)
+        .then(
+          if (frostedEffectActive()) {
+            Modifier.frostedGlass(shape, fallbackColor)
+          } else {
+            Modifier.clip(shape).background(fallbackColor)
+          },
+        )
     }
 
   Box(modifier = surfaceModifier, content = content)

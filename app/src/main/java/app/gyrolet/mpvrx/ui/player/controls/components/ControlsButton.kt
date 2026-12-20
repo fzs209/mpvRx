@@ -34,6 +34,8 @@ import app.gyrolet.mpvrx.ui.liquidglass.PlayerLiquidTokens
 import app.gyrolet.mpvrx.ui.liquidglass.liquidControlBackground
 import app.gyrolet.mpvrx.ui.liquidglass.liquidGlassActive
 import app.gyrolet.mpvrx.ui.player.controls.PlayerButtonAlpha
+import app.gyrolet.mpvrx.ui.frosted.frostedEffectActive
+import app.gyrolet.mpvrx.ui.frosted.frostedGlass
 import app.gyrolet.mpvrx.ui.theme.LocalDarkAppColorScheme
 import app.gyrolet.mpvrx.ui.theme.controlColor
 import app.gyrolet.mpvrx.ui.theme.spacing
@@ -112,12 +114,19 @@ internal fun PlayerControlSurface(
         Spacer(
           Modifier
             .matchParentSize()
-            .background(fill, shape)
             .then(
-              if (baseColor == null) {
-                Modifier.border(1.dp, playerButtonBorderColor(), shape)
+              if (frostedEffectActive()) {
+                Modifier.frostedGlass(shape, fill)
               } else {
                 Modifier
+                  .background(fill, shape)
+                  .then(
+                    if (baseColor == null) {
+                      Modifier.border(1.dp, playerButtonBorderColor(), shape)
+                    } else {
+                      Modifier
+                    },
+                  )
               },
             ),
         )

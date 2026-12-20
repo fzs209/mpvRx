@@ -47,6 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -63,6 +64,8 @@ import androidx.compose.ui.unit.toSize
 import app.gyrolet.mpvrx.ui.icons.Icon
 import app.gyrolet.mpvrx.ui.icons.Icons
 import app.gyrolet.mpvrx.ui.player.controls.components.tvFocusHighlight
+import app.gyrolet.mpvrx.ui.frosted.frostedEffectActive
+import app.gyrolet.mpvrx.ui.frosted.frostedGlass
 import app.gyrolet.mpvrx.ui.theme.AppMotion
 import androidx.compose.material3.ExposedDropdownMenuBox as MaterialExposedDropdownMenuBox
 import app.gyrolet.mpvrx.presentation.components.AppTextField as OutlinedTextField
@@ -347,23 +350,32 @@ fun ExposedDropdownMenuBoxScope.AppComboBoxMenu(
   content: @Composable ColumnScope.() -> Unit,
 ) {
   val connection = LocalAppComboBoxConnection.current
+  val frosted = frostedEffectActive()
+  val menuShape =
+    if (connection?.menuAbove == true) {
+      AppComboBoxDefaults.ConnectedMenuAboveShape
+    } else {
+      AppComboBoxDefaults.ConnectedMenuShape
+    }
+  val menuContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh
   // The exposed menu honors PrimaryEditable/SecondaryEditable anchors, keeping the IME and
   // text field focused while typing. A regular focusable DropdownMenu steals that focus.
   ExposedDropdownMenu(
     expanded = expanded,
     onDismissRequest = onDismissRequest,
-    modifier = modifier.heightIn(max = AppComboBoxDefaults.MenuMaxHeight),
+    modifier =
+      modifier
+        .heightIn(max = AppComboBoxDefaults.MenuMaxHeight)
+        .then(if (frosted) Modifier.frostedGlass(menuShape, menuContainerColor) else Modifier),
     matchAnchorWidth = true,
-    shape =
-      if (connection?.menuAbove ==
-        true
-      ) {
-        AppComboBoxDefaults.ConnectedMenuAboveShape
+    shape = menuShape,
+    containerColor = if (frosted) Color.Transparent else menuContainerColor,
+    border =
+      if (frosted) {
+        null
       } else {
-        AppComboBoxDefaults.ConnectedMenuShape
+        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
       },
-    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
     content = {
       val popupView = LocalView.current
       Column(
