@@ -24,10 +24,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -35,6 +39,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import app.gyrolet.mpvrx.ui.components.AppSlider
 import app.gyrolet.mpvrx.ui.icons.Icon
 import app.gyrolet.mpvrx.ui.icons.Icons
 import app.gyrolet.mpvrx.ui.player.HdrScreenMode
@@ -44,6 +49,7 @@ import app.gyrolet.mpvrx.ui.theme.AppShapeScale
 import app.gyrolet.mpvrx.ui.theme.ConnectedLayout
 import app.gyrolet.mpvrx.ui.theme.rememberConnectedShape
 import app.gyrolet.mpvrx.ui.theme.spacing
+import kotlin.math.roundToInt
 
 @Composable
 fun HdrScreenOutputPanel(
@@ -53,6 +59,12 @@ fun HdrScreenOutputPanel(
 ) {
   val mode by viewModel.hdrScreenMode.collectAsState()
   val supportedModes by viewModel.supportedHdrScreenModes.collectAsState()
+  val peakOverride by viewModel.hdrDisplayPeakNits.collectAsState()
+  val autoPeakNits = viewModel.hdrAutoDisplayPeakNits
+  var sliderPeakNits by
+    remember(peakOverride, autoPeakNits) {
+      mutableFloatStateOf((if (peakOverride > 0) peakOverride else autoPeakNits).toFloat())
+    }
 
   DraggablePanel(
     modifier = modifier,
@@ -82,7 +94,67 @@ fun HdrScreenOutputPanel(
           )
         }
       }
+      HdrDisplayPeakSection(
+        peakOverride = peakOverride,
+        autoPeakNits = autoPeakNits,
+        sliderPeakNits = sliderPeakNits,
+        onSliderChange = { sliderPeakNits = it },
+        onSliderFinished = { viewModel.setHdrDisplayPeakNits(sliderPeakNits.roundToInt()) },
+        onAutoChange = { auto ->
+          viewModel.setHdrDisplayPeakNits(if (auto) 0 else sliderPeakNits.roundToInt())
+        },
+      )
     }
+  }
+}
+
+@Composable
+private fun HdrDisplayPeakSection(
+  peakOverride: Int,
+  autoPeakNits: Int,
+  sliderPeakNits: Float,
+  onSliderChange: (Float) -> Unit,
+  onSliderFinished: () -> Unit,
+  onAutoChange: (Boolean) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val isAuto = peakOverride == 0
+  Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Text(
+        text = stringResource(app.gyrolet.mpvrx.R.string.hdr_display_peak_title),
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.SemiBold,
+      )
+      Switch(checked = isAuto, onCheckedChange = onAutoChange)
+    }
+    Text(
+      text =
+        if (isAuto) {
+          stringResource(app.gyrolet.mpvrx.R.string.hdr_display_peak_auto, autoPeakNits)
+        } else {
+          stringResource(app.gyrolet.mpvrx.R.string.hdr_display_peak_value, sliderPeakNits.roundToInt())
+        },
+      style = MaterialTheme.typography.bodyMedium,
+    )
+    Text(
+      text = stringResource(app.gyrolet.mpvrx.R.string.hdr_display_peak_description),
+      style = MaterialTheme.typography.bodySmall,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    AppSlider(
+      value = sliderPeakNits,
+      onValueChange = onSliderChange,
+      modifier = Modifier.fillMaxWidth(),
+      enabled = !isAuto,
+      valueRange = 200f..1000f,
+      steps = 15,
+      onValueChangeFinished = onSliderFinished,
+    )
   }
 }
 

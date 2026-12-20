@@ -505,7 +505,8 @@ class MPVView(
     if (!MpvConfigOverridePolicy.ownsAny(MpvConfigControlledFeatures.HDR_OUTPUT)) {
       applyHdrScreenOutputOptions(
         mode = hdrScreenMode,
-        displayPeakNits = hdrToysDisplayPeakNits(context),
+        displayPeakNits =
+          hdrEffectiveDisplayPeakNits(context, decoderPreferences.hdrDisplayPeakNits.get()),
         boostSdrToHdr = inputs.boostSdrToHdr,
       )
     }
@@ -666,7 +667,8 @@ class MPVView(
         if (hdrMode != selection.hdrMode) {
           applyHdrScreenOutputProperties(
             mode = hdrMode,
-            displayPeakNits = hdrToysDisplayPeakNits(context),
+            displayPeakNits =
+              hdrEffectiveDisplayPeakNits(context, decoderPreferences.hdrDisplayPeakNits.get()),
             boostSdrToHdr = awaitInitInputs().boostSdrToHdr,
           )
         }

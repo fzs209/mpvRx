@@ -2678,6 +2678,16 @@ class PlayerViewModel(
   private val _hdrScreenMode = MutableStateFlow(HdrScreenMode.OFF)
   val hdrScreenMode: StateFlow<HdrScreenMode> = _hdrScreenMode.asStateFlow()
 
+  /** Manual HDR peak override in nits; 0 means auto (the detected display peak). */
+  private val _hdrDisplayPeakNits = MutableStateFlow(decoderPreferences.hdrDisplayPeakNits.get())
+  val hdrDisplayPeakNits: StateFlow<Int> = _hdrDisplayPeakNits.asStateFlow()
+
+  /** The peak auto mode resolves to on this display. */
+  val hdrAutoDisplayPeakNits: Int get() = hdrToysDisplayPeakNits(appContext)
+
+  private fun effectiveHdrDisplayPeakNits(): Int =
+    hdrEffectiveDisplayPeakNits(appContext, _hdrDisplayPeakNits.value)
+
   private val _supportedHdrScreenModes = MutableStateFlow<Set<HdrScreenMode>>(emptySet())
   val supportedHdrScreenModes: StateFlow<Set<HdrScreenMode>> = _supportedHdrScreenModes.asStateFlow()
 
@@ -8344,6 +8354,25 @@ class PlayerViewModel(
       )
   }
 
+  /** Persists the manual HDR peak (0 = auto) and re-applies it to the current HDR mode. */
+  fun setHdrDisplayPeakNits(nits: Int) {
+    if (MpvConfigOverridePolicy.ownsAny(MpvConfigControlledFeatures.HDR_OUTPUT)) return
+    val value =
+      if (nits in HDR_MIN_MANUAL_PEAK_NITS..1000) nits else 0
+    decoderPreferences.hdrDisplayPeakNits.set(value)
+    _hdrDisplayPeakNits.value = value
+    if (_hdrScreenMode.value != HdrScreenMode.OFF) {
+      applyHdrScreenOutput(_hdrScreenMode.value)
+    }
+    playerUpdate.value =
+      PlayerUpdates.ShowText(
+        appContext.getString(
+          if (value == 0) R.string.hdr_display_peak_auto_toast else R.string.hdr_display_peak_manual_toast,
+          effectiveHdrDisplayPeakNits(),
+        ),
+      )
+  }
+
   private fun requestedHdrScreenMode(): HdrScreenMode =
     if (decoderPreferences.hdrScreenOutput.get()) decoderPreferences.hdrScreenMode.get() else HdrScreenMode.OFF
 
@@ -8374,7 +8403,7 @@ class PlayerViewModel(
       runCatching {
         val boostSdr = decoderPreferences.boostSdrToHdr.get()
         // Init-time options are already applied by MPVView. Runtime transitions only need properties.
-        applyHdrScreenOutputProperties(resolvedMode, hdrToysDisplayPeakNits(appContext), boostSdr)
+        applyHdrScreenOutputProperties(resolvedMode, effectiveHdrDisplayPeakNits(), boostSdr)
         applyHdrToysMode(resolvedMode)
         true
       }.onFailure { e ->

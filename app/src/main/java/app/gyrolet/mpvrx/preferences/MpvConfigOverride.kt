@@ -72,6 +72,12 @@ enum class MpvConfigOverride(
           MpvConfigControlledFeatures.DOLBY_VISION
         } else {
           emptySet()
+        } +
+        // Only FongMi's mpv accepts the host-reported display peak.
+        if (app.gyrolet.mpvrx.BuildConfig.MPV_SUPPORTS_FONGMI_EXTENSIONS) {
+          setOf("android-display-peak")
+        } else {
+          emptySet()
         },
   ),
   VIDEO_FILTERS(
