@@ -13,6 +13,7 @@ import android.content.Context
 import android.hardware.display.DisplayManager
 import android.view.Display
 import androidx.annotation.StringRes
+import app.gyrolet.mpvrx.BuildConfig
 import app.gyrolet.mpvrx.R
 import app.gyrolet.mpvrx.domain.hdr.HdrToysProfile
 import app.gyrolet.mpvrx.preferences.MpvConfigOverridePolicy
@@ -120,7 +121,11 @@ private val HDR_OWNED_PROPERTIES =
     "hdr-reference-white",
     "tone-mapping-visualize",
     "glsl-shader-opts",
-  )
+  ) +
+    // Only the FongMi native core knows this option; other builds would just
+    // log an unknown-option warning for a value they cannot use anyway,
+    // because they still receive the same peak through target-peak.
+    if (BuildConfig.MPV_SUPPORTS_FONGMI_EXTENSIONS) listOf("android-display-peak") else emptyList()
 
 /**
  * The brightness hdr-toys maps HDR output to: the display's desired peak, limited to the 1000 nits
@@ -142,6 +147,22 @@ internal fun hdrToysDisplayPeakNits(context: Context): Int {
   }
 }
 
+/**
+ * The peak HDR modes actually tone-map and signal to the display: the user's manual override
+ * when set, otherwise the detected display peak. A manual value lets owners of panels that
+ * advertise a peak they cannot sustain (common on MediaTek/vivo devices: 1000 nits advertised
+ * over a ~500-nit panel, which makes SurfaceFlinger peg brightness at 100% and wash HDR out)
+ * cap the output at a peak the panel really reproduces.
+ */
+internal fun hdrEffectiveDisplayPeakNits(context: Context, overrideNits: Int): Int =
+  if (overrideNits in HDR_MIN_MANUAL_PEAK_NITS..HDR_TOYS_MAX_REFERENCE_WHITE_NITS) {
+    overrideNits
+  } else {
+    hdrToysDisplayPeakNits(context)
+  }
+
+internal const val HDR_MIN_MANUAL_PEAK_NITS = 200
+
 private const val HDR_REFERENCE_WHITE_NITS = 203
 private const val HDR_TOYS_MAX_REFERENCE_WHITE_NITS = 1000
 
@@ -154,7 +175,7 @@ internal fun hdrScreenOutputSettings(
   val settings =
     when (mode) {
       HdrScreenMode.OFF -> offSettings()
-      HdrScreenMode.LINEAR -> linearHdrSettings()
+      HdrScreenMode.LINEAR -> linearHdrSettings(displayPeakNits)
       else -> hdrToysSettings(checkNotNull(mode.hdrToysProfile), displayPeakNits)
     }
 
@@ -175,20 +196,27 @@ private fun commonSettings(
   hdrComputePeak: String,
   shaderOptions: String,
   toneMapping: String = "auto",
-): List<Pair<String, String>> =
-  listOf(
-    "target-colorspace-hint" to targetColorspaceHint,
-    "target-colorspace-hint-mode" to targetColorspaceHintMode,
-    "target-prim" to targetPrim,
-    "target-trc" to targetTrc,
-    "target-peak" to targetPeak,
-    "inverse-tone-mapping" to inverseToneMapping,
-    "tone-mapping" to toneMapping,
-    "hdr-compute-peak" to hdrComputePeak,
-    "hdr-reference-white" to "203",
-    "tone-mapping-visualize" to "no",
-    "glsl-shader-opts" to shaderOptions,
-  )
+  androidDisplayPeak: String = "0",
+): List<Pair<String, String>> {
+  val settings =
+    mutableListOf(
+      "target-colorspace-hint" to targetColorspaceHint,
+      "target-colorspace-hint-mode" to targetColorspaceHintMode,
+      "target-prim" to targetPrim,
+      "target-trc" to targetTrc,
+      "target-peak" to targetPeak,
+      "inverse-tone-mapping" to inverseToneMapping,
+      "tone-mapping" to toneMapping,
+      "hdr-compute-peak" to hdrComputePeak,
+      "hdr-reference-white" to "203",
+      "tone-mapping-visualize" to "no",
+      "glsl-shader-opts" to shaderOptions,
+    )
+  if (BuildConfig.MPV_SUPPORTS_FONGMI_EXTENSIONS) {
+    settings += "android-display-peak" to androidDisplayPeak
+  }
+  return settings
+}
 
 private fun offSettings(): List<Pair<String, String>> =
   commonSettings(
@@ -214,13 +242,17 @@ private fun hdrToysSettings(
     targetColorspaceHintMode = "target",
     targetPrim = profile.targetPrim,
     targetTrc = profile.targetTrc,
-    targetPeak = "auto",
+    // Tone-map and signal the display's effective peak, not the source
+    // mastering peak that "auto" would use on Android (the backend cannot
+    // report a display peak there).
+    targetPeak = displayPeakNits.toString(),
     inverseToneMapping = "no",
     hdrComputePeak = "no",
     shaderOptions = profile.shaderOptionsValue(displayPeakNits),
+    androidDisplayPeak = displayPeakNits.toString(),
   )
 
-private fun linearHdrSettings(): List<Pair<String, String>> =
+private fun linearHdrSettings(displayPeakNits: Int): List<Pair<String, String>> =
   commonSettings(
     // Preserve the existing mpv-native HDR rendering policy, but reset every target value that a
     // previous hdr-toys mode may have overridden. Without these resets Linear HDR depends on
@@ -229,11 +261,12 @@ private fun linearHdrSettings(): List<Pair<String, String>> =
     targetColorspaceHintMode = "target",
     targetPrim = "auto",
     targetTrc = "auto",
-    targetPeak = "auto",
+    targetPeak = displayPeakNits.toString(),
     inverseToneMapping = "yes",
     hdrComputePeak = "yes",
     shaderOptions = "",
     toneMapping = "clip",
+    androidDisplayPeak = displayPeakNits.toString(),
   )
 
 /** Apply HDR settings as mpv init-time options (before playback starts). */

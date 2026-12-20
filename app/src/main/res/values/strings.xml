@@ -44,6 +44,8 @@
   <string name="pref_appearance_liquid_glass_title">Liquid glass</string>
   <string name="pref_appearance_liquid_glass_summary">Use translucent, refractive surfaces for the mini player and navigation</string>
   <string name="pref_appearance_liquid_glass_summary_unavailable">Available on Android 12 and above</string>
+  <string name="pref_appearance_frosted_effect_title">Frosted effect</string>
+  <string name="pref_appearance_frosted_effect_summary">Frosted glass on player buttons, sheets, dialogs and popups. Lightweight — works on any Android version. Turning this on disables Liquid glass</string>
   <string name="pref_liquid_glass_in_hdr_title">Liquid glass in HDR mode</string>
   <string name="pref_liquid_glass_in_hdr_summary">Keep live glass on player controls while HDR output is on. HDR video will look like SDR</string>
   <string name="pref_liquid_glass_in_hdr_warning_title">Use liquid glass in HDR mode?</string>
@@ -1330,6 +1332,12 @@
   <string name="hdr_mode_bt2100_hlg_description">HLG HDR through the hdr-toys Astra and Bottosson shader chain</string>
   <string name="hdr_mode_bt2020" translatable="false">BT.2020</string>
   <string name="hdr_mode_bt2020_description">BT.2020 / BT.1886 conversion using hdr-toys gamut mapping</string>
+  <string name="hdr_display_peak_title">Display peak brightness</string>
+  <string name="hdr_display_peak_auto">Auto — detected %1$d nits</string>
+  <string name="hdr_display_peak_value">%1$d nits</string>
+  <string name="hdr_display_peak_description">Peak HDR tone-maps and signals to, instead of the source mastering peak. Lower it if HDR looks washed out or the screen jumps to full brightness — some panels advertise a peak they cannot sustain.</string>
+  <string name="hdr_display_peak_auto_toast">HDR display peak: Auto (%1$d nits)</string>
+  <string name="hdr_display_peak_manual_toast">HDR display peak: %1$d nits</string>
   <string name="hdr_mode_linear">Linear HDR</string>
   <string name="hdr_mode_linear_short">Linear</string>
   <string name="hdr_mode_linear_description">Native linear HDR. Inverse tone mapping stays on and tone mapping is locked to Clip.</string>

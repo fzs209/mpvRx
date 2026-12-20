@@ -22,6 +22,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.gyrolet.mpvrx.preferences.AppearancePreferences
 import app.gyrolet.mpvrx.preferences.preference.collectAsState
+import app.gyrolet.mpvrx.ui.frosted.frostedEffectActive
+import app.gyrolet.mpvrx.ui.frosted.frostedGlass
 import app.gyrolet.mpvrx.ui.liquidglass.connectedGlassRim
 import app.gyrolet.mpvrx.ui.liquidglass.drawShapeTint
 import app.gyrolet.mpvrx.ui.liquidglass.liquidGlassEffects
@@ -109,6 +111,7 @@ fun LiquidGlassSurface(
   val glassSettings = rememberLiquidGlassSettings()
   val preferences = koinInject<AppearancePreferences>()
   val glassEnabled by preferences.liquidGlassEnabled.collectAsState()
+  val frosted = frostedEffectActive()
   val sceneBackdrop = rememberSceneGlassBackdrop(backdrop)
   val renderGlass = glassEnabled && sceneBackdrop != null
   val reducedMotion = AppMotion.shouldReduceMotion()
@@ -190,8 +193,13 @@ fun LiquidGlassSurface(
     } else {
       modifier
         .outsideShadow(shape, radius = shadowElevation)
-        .clip(shape)
-        .background(fallbackColor)
+        .then(
+          if (frosted) {
+            Modifier.frostedGlass(shape, fallbackColor)
+          } else {
+            Modifier.clip(shape).background(fallbackColor)
+          },
+        )
     }
 
   CompositionLocalProvider(LocalContentColor provides contentColor) {

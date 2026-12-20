@@ -96,6 +96,26 @@ object SearchablePreferences {
       )
       add(
         SearchablePreference(
+          titleRes = R.string.pref_appearance_frosted_effect_title,
+          summaryRes = R.string.pref_appearance_frosted_effect_summary,
+          keywords =
+            listOf(
+              "frosted",
+              "frost",
+              "glass",
+              "translucent",
+              "blur",
+              "player buttons",
+              "sheets",
+              "dialogs",
+              "popups",
+            ),
+          category = "Appearance",
+          screen = AppearancePreferencesScreen,
+        ),
+      )
+      add(
+        SearchablePreference(
           titleRes = R.string.pref_appearance_liquid_glass_title,
           summaryRes = R.string.pref_appearance_liquid_glass_summary,
           keywords = listOf("liquid glass", "glass", "blur", "translucent", "navigation", "seekbar", "switch"),

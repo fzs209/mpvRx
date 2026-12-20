@@ -51,7 +51,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import app.gyrolet.mpvrx.R
+import app.gyrolet.mpvrx.ui.frosted.frostedEffectActive
+import app.gyrolet.mpvrx.ui.frosted.frostedGlass
 import app.gyrolet.mpvrx.ui.icons.AppIcon
+import app.gyrolet.mpvrx.ui.liquidglass.LocalPlayerGlassSurfaceActive
 import app.gyrolet.mpvrx.ui.theme.AppMotion
 import app.gyrolet.mpvrx.ui.tv.TvSafeArea
 import app.gyrolet.mpvrx.ui.tv.isTelevision
@@ -247,26 +250,29 @@ internal fun ResponsiveBottomSheet(
       confirmValueChange = { it != SheetValue.Hidden || canDismiss },
     )
   val closeLabel = stringResource(R.string.ui_close)
+  val frosted = frostedEffectActive()
   ModalBottomSheet(
     onDismissRequest = { if (canDismiss) onDismiss() },
     modifier =
-      modifier.semantics {
-        if (!title.isNullOrBlank()) paneTitle = title
-        if (dismissEnabled) {
-          dismiss(closeLabel) {
-            scope.launch {
-              sheetState.hide()
-              if (canDismiss && !sheetState.isVisible) onDismiss()
+      modifier
+        .semantics {
+          if (!title.isNullOrBlank()) paneTitle = title
+          if (dismissEnabled) {
+            dismiss(closeLabel) {
+              scope.launch {
+                sheetState.hide()
+                if (canDismiss && !sheetState.isVisible) onDismiss()
+              }
+              true
             }
-            true
           }
         }
-      },
+        .then(if (frosted) Modifier.frostedGlass(shape, containerColor) else Modifier),
     sheetState = sheetState,
     sheetMaxWidth = window.maxWidth(),
     sheetGesturesEnabled = dismissEnabled,
     shape = shape,
-    containerColor = containerColor,
+    containerColor = if (frosted) Color.Transparent else containerColor,
     contentColor = contentColor,
     dragHandle = null,
     // Material consumes top insets based on its moving offset. Reserve the top in the
@@ -280,30 +286,33 @@ internal fun ResponsiveBottomSheet(
         shouldDismissOnClickOutside = dismissEnabled,
       ),
   ) {
-    ResponsiveSheetContent(
-      window = window,
-      reservedTopInsets = WindowInsets.safeDrawing,
-      modifier = if (window.television) Modifier.padding(vertical = TvSafeArea.Vertical) else Modifier,
-    ) { resize ->
-      SheetOpeningHandle(
-        resize = resize,
-        showDragHandle = showDragHandle && !window.television && dismissEnabled,
-        gesturesEnabled = dismissEnabled,
-        resizeEnabled =
-          dismissEnabled &&
-            sheetState.currentValue == SheetValue.Expanded &&
-            sheetState.targetValue == SheetValue.Expanded &&
-            !sheetState.isAnimationRunning,
-      )
-      if (title != null) {
-        PlayerSheetHeader(
-          title = title,
-          leadingContent = leadingContent ?: { SheetHeaderIcon(leadingIcon) },
-          subtitle = subtitle,
-          actions = actions,
+    // Rows inside (ExpandableCard & friends) lighten themselves on a frosted sheet.
+    CompositionLocalProvider(LocalPlayerGlassSurfaceActive provides frosted) {
+      ResponsiveSheetContent(
+        window = window,
+        reservedTopInsets = WindowInsets.safeDrawing,
+        modifier = if (window.television) Modifier.padding(vertical = TvSafeArea.Vertical) else Modifier,
+      ) { resize ->
+        SheetOpeningHandle(
+          resize = resize,
+          showDragHandle = showDragHandle && !window.television && dismissEnabled,
+          gesturesEnabled = dismissEnabled,
+          resizeEnabled =
+            dismissEnabled &&
+              sheetState.currentValue == SheetValue.Expanded &&
+              sheetState.targetValue == SheetValue.Expanded &&
+              !sheetState.isAnimationRunning,
         )
+        if (title != null) {
+          PlayerSheetHeader(
+            title = title,
+            leadingContent = leadingContent ?: { SheetHeaderIcon(leadingIcon) },
+            subtitle = subtitle,
+            actions = actions,
+          )
+        }
+        content()
       }
-      content()
     }
   }
 }

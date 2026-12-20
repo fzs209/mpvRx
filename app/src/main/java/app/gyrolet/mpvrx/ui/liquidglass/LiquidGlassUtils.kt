@@ -85,8 +85,11 @@ internal val LocalPlayerLiquidGlassActive = staticCompositionLocalOf<Boolean?> {
  */
 @Composable
 fun liquidGlassActive(): Boolean {
-  val enabled by koinInject<AppearancePreferences>().liquidGlassEnabled.collectAsState()
-  return enabled && LocalPlayerLiquidGlassActive.current != false
+  val preferences = koinInject<AppearancePreferences>()
+  val enabled by preferences.liquidGlassEnabled.collectAsState()
+  // Frosted and Liquid Glass are mutually exclusive; Frosted wins if both were restored.
+  val frosted by preferences.frostedEffectEnabled.collectAsState()
+  return enabled && !frosted && LocalPlayerLiquidGlassActive.current != false
 }
 
 object LiquidControlColors {
