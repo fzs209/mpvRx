@@ -123,7 +123,12 @@ jobs:
       # video-rect, timer fallback) were absorbed by the core and are
       # dropped from the apply list; the spatial-audio and
       # precise-scrubbing patches are replaced with context-fixed copies
-      # from native-patches/temporary-mpv-patch-adaptation/. Runs before
+      # from native-patches/temporary-mpv-patch-adaptation/. Also adds
+      # -fPIC to the mbedtls recipe: mbedtls only enables PIC for shared
+      # builds, so the cached static lib cannot link into libmpv.so
+      # (build #95). Editing scripts/mbedtls.sh changes the prefix
+      # recipe hash, so the old native-prefix cache identifier no
+      # longer matches and the dependency prefix is rebuilt. Runs before
       # "ci.sh export" so cache identifiers cover the edited recipes.
       # Delete this step once mpvlibAndroid updates its patch set.
       - name: Temporary mpv patch adaptation
@@ -154,6 +159,15 @@ jobs:
               source = source.replace(line, "")
               print(f"dropped absorbed patch {name} from apply list")
           mpv_sh.write_text(source)
+
+          mbedtls_sh = Path("mpvlib/buildscripts/scripts/mbedtls.sh")
+          source = mbedtls_sh.read_text()
+          old = "make -j$cores no_test\n"
+          assert source.count(old) == 1, "mbedtls make line not found once"
+          source = source.replace(
+              old, 'make -j$cores CFLAGS="-O2 -fPIC" no_test\n')
+          mbedtls_sh.write_text(source)
+          print("mbedtls recipe now builds with -fPIC")
           PY
           grep -c "patches/mpv" mpvlib/buildscripts/scripts/mpv.sh
 
