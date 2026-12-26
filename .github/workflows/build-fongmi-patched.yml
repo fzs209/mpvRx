@@ -27,6 +27,14 @@ name: Build FongMi Patched (mpv DV sink fix)
 # applies cleanly to the current FongMi/mpv head and its
 # pause-passthrough patch is identical to the fork's override copy.
 #
+# TEMPORARY (2026-12-26, user-approved): mpvlibAndroid's mpv-fongmi patch
+# set no longer applies to the current FongMi/mpv fongmi head (three
+# patches were absorbed by the core; the spatial-audio and
+# precise-scrubbing patches carry stale context). The "Temporary mpv
+# patch adaptation" step below bridges the gap. Delete that step and
+# native-patches/temporary-mpv-patch-adaptation/ once mpvlibAndroid
+# updates its patch set.
+#
 # The native build mirrors Riteshp2001/mpvlibAndroid's own build.yml (branch
 # mpv-fongmi), restricted to arm64. FongMi/mpv is NOT pinned to a commit: the
 # build uses the fongmi branch head exactly as ci.sh install cloned it, the
@@ -109,6 +117,45 @@ jobs:
           repository: Riteshp2001/mpvlibAndroid
           ref: mpv-fongmi
           path: mpvlib
+
+      # TEMPORARY (2026-12-26): adapt mpvlibAndroid's mpv patch set to the
+      # current FongMi/mpv fongmi head. Three patches (fdsan fork,
+      # video-rect, timer fallback) were absorbed by the core and are
+      # dropped from the apply list; the spatial-audio and
+      # precise-scrubbing patches are replaced with context-fixed copies
+      # from native-patches/temporary-mpv-patch-adaptation/. Runs before
+      # "ci.sh export" so cache identifiers cover the edited recipes.
+      # Delete this step once mpvlibAndroid updates its patch set.
+      - name: Temporary mpv patch adaptation
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import shutil
+          from pathlib import Path
+
+          src_dir = Path("native-patches/temporary-mpv-patch-adaptation")
+          dst_dir = Path("mpvlib/buildscripts/patches")
+          for name in ("mpv_omniphony_port.patch",
+                       "mpv_precise_scrubbing.patch"):
+              src = src_dir / name
+              assert src.is_file(), f"missing adapted patch {src}"
+              assert (dst_dir / name).is_file(), f"upstream patch {name} not found"
+              shutil.copyfile(src, dst_dir / name)
+              print(f"replaced {name} with context-fixed copy")
+
+          mpv_sh = Path("mpvlib/buildscripts/scripts/mpv.sh")
+          source = mpv_sh.read_text()
+          for name in ("mpv_android_fdsan_fork.patch",
+                       "mpv_android_video_rect.patch",
+                       "mpv_android_timer_fallback.patch"):
+              line = f"\t../../patches/{name} \\\n"
+              assert source.count(line) == 1, f"{name} apply line not found once"
+              source = source.replace(line, "")
+              print(f"dropped absorbed patch {name} from apply list")
+          mpv_sh.write_text(source)
+          PY
+          grep -c "patches/mpv" mpvlib/buildscripts/scripts/mpv.sh
 
       - name: Restrict native build to arm64
         shell: bash
