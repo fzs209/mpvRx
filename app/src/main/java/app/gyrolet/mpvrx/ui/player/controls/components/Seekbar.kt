@@ -59,6 +59,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -67,6 +68,8 @@ import androidx.compose.ui.graphics.PathMeasure
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
@@ -121,24 +124,24 @@ import com.kyant.backdrop.highlight.Highlight
 import com.kyant.backdrop.shadow.InnerShadow
 import com.kyant.backdrop.shadow.Shadow
 import com.kyant.shapes.Capsule
-import dev.vivvvek.seeker.Seeker
-import dev.vivvvek.seeker.SeekerDefaults
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.input.pointer.pointerInput
+import app.gyrolet.mpvrx.preferences.AppearancePreferences
+import app.gyrolet.mpvrx.preferences.GesturePreferences
+import app.gyrolet.mpvrx.preferences.PlayerPreferences
+import app.gyrolet.mpvrx.preferences.preference.collectAsState
+import app.gyrolet.mpvrx.ui.utils.rememberAppHaptics
 import dev.vivvvek.seeker.Segment
-import dev.vivvvek.seeker.rememberSeekerState
+import org.koin.compose.koinInject
 import `is`.xyz.mpv.Utils
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-
-/** Precomputed, allocation-free drawing data for a single skip segment overlay. */
-private data class SkipSegmentOverlay(
-  val startFraction: Float,
-  val endFraction: Float,
-  val fillColor: Color,
-  val edgeColor: Color,
-)
 
 private const val READ_AHEAD_TRACK_ALPHA = 0.40f
 private const val EMPTY_TRACK_ALPHA = 0.24f
@@ -182,13 +185,15 @@ private fun normalizedReadAheadValue(
 }
 
 private val segmentDrawPath = ThreadLocal.withInitial { Path() }
+private val bufferClipPath = ThreadLocal.withInitial { Path() }
 
 /**
  * Draws the linear seekbar as stacked layers instead of assigning one color to
  * each sub-range. Keeping the unplayed track underneath is important: it lets
  * the cache/read-ahead layer terminate with a real rounded cap without leaving
- * transparent wedges at the cap corners. Slim, Standard, Thick and the flattened
- * Wavy style all share this renderer, so their end-cap geometry stays identical.
+ * transparent wedges at the cap corners. Normal, Slim, Standard, Thick, Liquid,
+ * and the flattened Wavy style all share this renderer, so skip segments and
+ * end-cap geometry stay identical across every pill track.
  */
 private fun DrawScope.drawSeekbarTrackSegments(
   segments: List<SeekbarTrackSegment>,
@@ -199,6 +204,7 @@ private fun DrawScope.drawSeekbarTrackSegments(
   playedColor: Color,
   bufferedColor: Color,
   unplayedColor: Color,
+  skipSpans: List<SeekbarSkipSpan> = emptyList(),
 ) {
   if (trackHeight <= 0f || size.width <= 0f || segments.isEmpty()) return
 
@@ -208,7 +214,11 @@ private fun DrawScope.drawSeekbarTrackSegments(
   val cornerInner = CornerRadius(innerRadius)
   val cornerZero = CornerRadius.Zero
   val reusablePath = segmentDrawPath.get() ?: Path().also { segmentDrawPath.set(it) }
+  val reusableBufferPath = bufferClipPath.get() ?: Path().also { bufferClipPath.set(it) }
   val edgeEpsilon = 0.5f
+  val trackTop = centerY - outerRadius
+  val trackBottom = centerY + outerRadius
+  val resolvedSkips = resolveSeekbarSkipSpans(skipSpans, size.width, 3.dp.toPx())
 
   fun cornerFor(radius: Float): CornerRadius =
     when {
@@ -230,11 +240,11 @@ private fun DrawScope.drawSeekbarTrackSegments(
     val cRight = cornerFor(rightRadius)
     reusablePath.reset()
     reusablePath.addRoundRect(
-      androidx.compose.ui.geometry.RoundRect(
+      RoundRect(
         left = startX,
-        top = centerY - outerRadius,
+        top = trackTop,
         right = endX,
-        bottom = centerY + outerRadius,
+        bottom = trackBottom,
         topLeftCornerRadius = cLeft,
         bottomLeftCornerRadius = cLeft,
         topRightCornerRadius = cRight,
@@ -250,69 +260,206 @@ private fun DrawScope.drawSeekbarTrackSegments(
   fun segmentRightRadius(segment: SeekbarTrackSegment): Float =
     if (segment.end >= size.width - edgeEpsilon) outerRadius else innerRadius
 
-  fun drawRange(
+  fun drawSingleSegmentLayer(
+    segment: SeekbarTrackSegment,
     rangeStart: Float,
     rangeEnd: Float,
     color: Color,
     roundRangeEnd: Boolean = false,
   ) {
-    val safeStart = rangeStart.takeIf { it.isFinite() }?.coerceIn(0f, size.width) ?: 0f
-    val safeEnd = rangeEnd.takeIf { it.isFinite() }?.coerceIn(safeStart, size.width) ?: safeStart
-    if (safeEnd - safeStart < edgeEpsilon) return
+    val pieceStart = maxOf(segment.start, rangeStart)
+    val pieceEnd = minOf(segment.end, rangeEnd)
+    if (pieceEnd - pieceStart < edgeEpsilon) return
 
-    segments.forEach { segment ->
-      val pieceStart = maxOf(segment.start, safeStart)
-      val pieceEnd = minOf(segment.end, safeEnd)
-      if (pieceEnd - pieceStart < edgeEpsilon) return@forEach
+    val startsAtSegmentBoundary = pieceStart <= segment.start + edgeEpsilon
+    val endsAtSegmentBoundary = pieceEnd >= segment.end - edgeEpsilon
+    val leftRadius = if (startsAtSegmentBoundary) segmentLeftRadius(segment) else 0f
+    val rightRadius =
+      when {
+        endsAtSegmentBoundary -> segmentRightRadius(segment)
+        roundRangeEnd && pieceEnd >= rangeEnd - edgeEpsilon -> outerRadius
+        else -> 0f
+      }
+    drawPiece(pieceStart, pieceEnd, color, leftRadius, rightRadius)
+  }
 
-      val startsAtSegmentBoundary = pieceStart <= segment.start + edgeEpsilon
-      val endsAtSegmentBoundary = pieceEnd >= segment.end - edgeEpsilon
-      val leftRadius = if (startsAtSegmentBoundary) segmentLeftRadius(segment) else 0f
-      val rightRadius =
-        when {
-          endsAtSegmentBoundary -> segmentRightRadius(segment)
-          roundRangeEnd && pieceEnd >= safeEnd - edgeEpsilon -> outerRadius
-          else -> 0f
+  if (resolvedSkips.isEmpty()) {
+    fun drawRange(
+      rangeStart: Float,
+      rangeEnd: Float,
+      color: Color,
+      roundRangeEnd: Boolean = false,
+    ) {
+      val safeStart = rangeStart.takeIf { it.isFinite() }?.coerceIn(0f, size.width) ?: 0f
+      val safeEnd = rangeEnd.takeIf { it.isFinite() }?.coerceIn(safeStart, size.width) ?: safeStart
+      if (safeEnd - safeStart < edgeEpsilon) return
+      segments.forEach { segment ->
+        drawSingleSegmentLayer(segment, safeStart, safeEnd, color, roundRangeEnd)
+      }
+    }
+
+    drawRange(0f, size.width, unplayedColor)
+    if (bufferedPx > playedPx) {
+      drawRange(playedPx, bufferedPx, bufferedColor, roundRangeEnd = true)
+    }
+    if (playedPx > 0f) {
+      drawRange(0f, playedPx, playedColor)
+    }
+    return
+  }
+
+  val safePlayedPx = playedPx.takeIf { it.isFinite() }?.coerceIn(0f, size.width) ?: 0f
+  val safeBufferedPx =
+    bufferedPx.takeIf { it.isFinite() }?.coerceIn(safePlayedPx, size.width) ?: safePlayedPx
+
+  segments.forEach { segment ->
+    if (segment.end - segment.start < edgeEpsilon) return@forEach
+    if (!hasSkipSpanOverlap(segment.start, segment.end, resolvedSkips)) {
+      drawSingleSegmentLayer(segment, 0f, size.width, unplayedColor)
+      if (safeBufferedPx > safePlayedPx) {
+        drawSingleSegmentLayer(segment, safePlayedPx, safeBufferedPx, bufferedColor, roundRangeEnd = true)
+      }
+      if (safePlayedPx > 0f) {
+        drawSingleSegmentLayer(segment, 0f, safePlayedPx, playedColor)
+      }
+      return@forEach
+    }
+
+    val cLeft = cornerFor(segmentLeftRadius(segment))
+    val cRight = cornerFor(segmentRightRadius(segment))
+    reusablePath.reset()
+    reusablePath.addRoundRect(
+      RoundRect(
+        left = segment.start,
+        top = trackTop,
+        right = segment.end,
+        bottom = trackBottom,
+        topLeftCornerRadius = cLeft,
+        bottomLeftCornerRadius = cLeft,
+        topRightCornerRadius = cRight,
+        bottomRightCornerRadius = cRight,
+      ),
+    )
+
+    clipPath(reusablePath) {
+      forEachColoredSubRange(
+        rangeStart = segment.start,
+        rangeEnd = segment.end,
+        skipSpans = resolvedSkips,
+        normalColor = unplayedColor,
+        pickSkipColor = { it.unplayedColor },
+      ) { x0, x1, color ->
+        drawRect(color = color, topLeft = Offset(x0, trackTop), size = Size(x1 - x0, trackHeight))
+      }
+
+      if (safeBufferedPx > safePlayedPx) {
+        val bufStart = maxOf(segment.start, safePlayedPx)
+        val bufEnd = minOf(segment.end, safeBufferedPx)
+        if (bufEnd - bufStart >= edgeEpsilon) {
+          val needsRoundedRightCap = bufEnd < segment.end - edgeEpsilon
+          if (needsRoundedRightCap && hasSkipSpanOverlap(bufStart, bufEnd, resolvedSkips)) {
+            reusableBufferPath.reset()
+            reusableBufferPath.addRoundRect(
+              RoundRect(
+                left = bufStart,
+                top = trackTop,
+                right = bufEnd,
+                bottom = trackBottom,
+                topLeftCornerRadius = cornerZero,
+                bottomLeftCornerRadius = cornerZero,
+                topRightCornerRadius = cornerOuter,
+                bottomRightCornerRadius = cornerOuter,
+              ),
+            )
+            clipPath(reusableBufferPath) {
+              forEachColoredSubRange(
+                rangeStart = bufStart,
+                rangeEnd = bufEnd,
+                skipSpans = resolvedSkips,
+                normalColor = bufferedColor,
+                pickSkipColor = { it.bufferedColor },
+              ) { x0, x1, color ->
+                drawRect(color = color, topLeft = Offset(x0, trackTop), size = Size(x1 - x0, trackHeight))
+              }
+            }
+          } else if (needsRoundedRightCap) {
+            reusableBufferPath.reset()
+            reusableBufferPath.addRoundRect(
+              RoundRect(
+                left = bufStart,
+                top = trackTop,
+                right = bufEnd,
+                bottom = trackBottom,
+                topLeftCornerRadius = cornerZero,
+                bottomLeftCornerRadius = cornerZero,
+                topRightCornerRadius = cornerOuter,
+                bottomRightCornerRadius = cornerOuter,
+              ),
+            )
+            drawPath(reusableBufferPath, bufferedColor)
+          } else {
+            forEachColoredSubRange(
+              rangeStart = bufStart,
+              rangeEnd = bufEnd,
+              skipSpans = resolvedSkips,
+              normalColor = bufferedColor,
+              pickSkipColor = { it.bufferedColor },
+            ) { x0, x1, color ->
+              drawRect(color = color, topLeft = Offset(x0, trackTop), size = Size(x1 - x0, trackHeight))
+            }
+          }
         }
+      }
 
-      drawPiece(pieceStart, pieceEnd, color, leftRadius, rightRadius)
+      if (safePlayedPx > segment.start + edgeEpsilon) {
+        val playEnd = minOf(segment.end, safePlayedPx)
+        forEachColoredSubRange(
+          rangeStart = segment.start,
+          rangeEnd = playEnd,
+          skipSpans = resolvedSkips,
+          normalColor = playedColor,
+          pickSkipColor = { it.playedColor },
+        ) { x0, x1, color ->
+          drawRect(color = color, topLeft = Offset(x0, trackTop), size = Size(x1 - x0, trackHeight))
+        }
+      }
     }
   }
-
-  // Base pill always owns the true outer shape. Progress and cache are overlays.
-  drawRange(0f, size.width, unplayedColor)
-
-  // Cache/read-ahead gets a rounded terminal cap while the base remains visible
-  // underneath its curved corners. This is the piece that was flat previously.
-  if (bufferedPx > playedPx) {
-    drawRange(playedPx, bufferedPx, bufferedColor, roundRangeEnd = true)
-  }
-
-  if (playedPx > 0f) {
-    drawRange(0f, playedPx, playedColor)
-  }
 }
 
-private fun normalizeSeekerSegments(
-  chapters: List<Segment>,
+/** Tap tolerance (in dp) used to snap a seekbar tap onto a nearby chapter/bookmark stop. */
+private const val SEEK_TAP_SNAP_TOLERANCE_DP = 8f
+
+/**
+ * Snaps [tapSeconds] to the closest stop when the tap lands within
+ * [SEEK_TAP_SNAP_TOLERANCE_DP] of it, so pins are actually easy to hit. mpvRx merges
+ * playback bookmarks into the chapter segments the seekbar already receives, so
+ * [stops] covers both, as in Rex where bookmarks snap the same way.
+ */
+internal fun snapToNearbyStop(
+  tapSeconds: Float,
+  stops: List<Float>,
+  widthPx: Float,
   duration: Float,
-): List<Segment> {
-  if (duration <= 0f) return emptyList()
-
-  val validChapters =
-    chapters
-      .asSequence()
-      .filter { chapter -> chapter.start.isFinite() && chapter.start in 0f..duration }
-      .sortedBy(Segment::start)
-      .distinctBy(Segment::start)
-      .toList()
-
-  return when {
-    validChapters.isEmpty() -> emptyList()
-    validChapters.first().start == 0f -> validChapters
-    else -> listOf(Segment.Unspecified) + validChapters
-  }
+  density: Float,
+): Float {
+  if (stops.isEmpty() || widthPx <= 0f || duration <= 0f) return tapSeconds
+  val toleranceSeconds = (SEEK_TAP_SNAP_TOLERANCE_DP * density / widthPx) * duration
+  val nearest = stops.minByOrNull { kotlin.math.abs(it - tapSeconds) } ?: return tapSeconds
+  return if (kotlin.math.abs(nearest - tapSeconds) <= toleranceSeconds) nearest else tapSeconds
 }
+
+/**
+ * Remaining wall-clock time at the current playback [speed], as in Rex: a 120s clip at
+ * 2x leaves 60s of real time. [end] is the A-B loop end when one is active, else the
+ * duration. Speed is clamped away from zero; a negative result means the position sits
+ * past the end (still mid-seek) and renders as `-MM:SS`.
+ */
+internal fun speedAdjustedRemainingSeconds(
+  position: Float,
+  end: Float,
+  speed: Float,
+): Float = (end - position) / speed.coerceIn(0.05f, 100f)
 
 private const val SEEK_POSITION_SNAP_THRESHOLD_SECONDS = 2f
 
@@ -321,7 +468,6 @@ internal fun SeekbarWithTimers(
   position: Float,
   duration: Float,
   remaining: Float,
-  committedPosition: Float = position,
   externalScrubbing: Boolean = false,
   onValueChange: (Float) -> Unit,
   onValueChangeFinished: (Float) -> Unit,
@@ -345,12 +491,38 @@ internal fun SeekbarWithTimers(
   timerTextColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
   // A live broadcast has no meaningful end, so the duration timer becomes a LIVE badge.
   isLive: Boolean = false,
+  /** Live mpv `speed` for the speed-adjusted remaining clock; 1 keeps raw media time. */
+  speed: Float = 1f,
   centerContent: @Composable () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val clickEvent = LocalPlayerButtonsClickEvent.current
   var isUserInteracting by remember { mutableStateOf(false) }
   var userPosition by remember { mutableFloatStateOf(position) }
+
+  // Rex seek preferences, read here once and handed to the seekbar content/timers.
+  val playerPreferences = koinInject<PlayerPreferences>()
+  val appearancePreferences = koinInject<AppearancePreferences>()
+  val gesturePreferences = koinInject<GesturePreferences>()
+  val whiteSeekBar by playerPreferences.whiteSeekBar.collectAsState()
+  val speedAdjustedRemaining by playerPreferences.speedAdjustedRemainingTime.collectAsState()
+  val enableBounceAnimation by appearancePreferences.enableBounceAnimation.collectAsState()
+  val preventSeekbarTap by gesturePreferences.preventSeekbarTap.collectAsState()
+  val useRelativeSeeking by gesturePreferences.useRelativeSeeking.collectAsState()
+
+  // The duration timer follows the thumb while scrubbing when speed-adjusted remaining
+  // is on (Rex), with the A-B loop end as the real end while a loop is active.
+  val durationTimerValue =
+    when {
+      !timersInverted.second -> duration
+      speedAdjustedRemaining ->
+        -speedAdjustedRemainingSeconds(
+          position = if (isUserInteracting) userPosition else position,
+          end = loopEnd?.takeIf { it > 0f } ?: duration,
+          speed = speed,
+        )
+      else -> -remaining
+    }
 
   // Animate only continuous playback ticks; saved-position restores and seeks must land instantly.
   val animatedPosition = remember { Animatable(position) }
@@ -401,7 +573,6 @@ internal fun SeekbarWithTimers(
             animatedPosition.value
           }
         },
-        committedPosition = committedPosition,
         duration = duration,
         chapters = chapters,
         skipSegments = skipSegments,
@@ -423,6 +594,11 @@ internal fun SeekbarWithTimers(
         onValueChangeFinished = onValueChangeFinished,
         scope = scope,
         animatedPosition = animatedPosition,
+        whiteSeekBar = whiteSeekBar,
+        enableBounceAnimation = enableBounceAnimation,
+        preventSeekbarTap = preventSeekbarTap,
+        useRelativeSeeking = useRelativeSeeking,
+        externalScrubbing = externalScrubbing,
         modifier = Modifier.fillMaxWidth().height(if (showWavyVisualizer) 64.dp else 44.dp),
       )
 
@@ -447,7 +623,7 @@ internal fun SeekbarWithTimers(
           LiveBadge()
         } else {
           VideoTimer(
-            value = if (timersInverted.second) -remaining else duration,
+            value = durationTimerValue,
             isInverted = timersInverted.second,
             textColor = timerTextColor,
             onClick = {
@@ -487,7 +663,6 @@ internal fun SeekbarWithTimers(
             animatedPosition.value
           }
         },
-        committedPosition = committedPosition,
         duration = duration,
         chapters = chapters,
         skipSegments = skipSegments,
@@ -509,6 +684,11 @@ internal fun SeekbarWithTimers(
         onValueChangeFinished = onValueChangeFinished,
         scope = scope,
         animatedPosition = animatedPosition,
+        whiteSeekBar = whiteSeekBar,
+        enableBounceAnimation = enableBounceAnimation,
+        preventSeekbarTap = preventSeekbarTap,
+        useRelativeSeeking = useRelativeSeeking,
+        externalScrubbing = externalScrubbing,
         modifier = Modifier.weight(1f).height(if (showWavyVisualizer) 64.dp else 48.dp),
       )
 
@@ -516,7 +696,7 @@ internal fun SeekbarWithTimers(
         LiveBadge(Modifier.width(60.dp))
       } else {
         VideoTimer(
-          value = if (timersInverted.second) -remaining else duration,
+          value = durationTimerValue,
           isInverted = timersInverted.second,
           textColor = timerTextColor,
           onClick = {
@@ -533,7 +713,6 @@ internal fun SeekbarWithTimers(
 @Composable
 private fun SeekbarContent(
   positionProvider: () -> Float,
-  committedPosition: Float,
   duration: Float,
   chapters: ImmutableList<Segment>,
   skipSegments: ImmutableList<SkipSegment>,
@@ -555,34 +734,25 @@ private fun SeekbarContent(
   onValueChangeFinished: (Float) -> Unit,
   scope: kotlinx.coroutines.CoroutineScope,
   animatedPosition: Animatable<Float, *>,
-  interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
+  whiteSeekBar: Boolean = false,
+  enableBounceAnimation: Boolean = false,
+  preventSeekbarTap: Boolean = false,
+  useRelativeSeeking: Boolean = true,
+  externalScrubbing: Boolean = false,
   showClipRange: Boolean = true,
   modifier: Modifier = Modifier,
 ) {
   val touchAreaHeight = if (isPortrait) 64.dp else 52.dp
-  val seekerState = rememberSeekerState()
-  val seekerInteractionSource = interactionSource
-  val isSeekerPressed by seekerInteractionSource.collectIsPressedAsState()
-  val isSeekerDragged by seekerInteractionSource.collectIsDraggedAsState()
-  val isVisuallyInteracting = isUserInteracting || isSeekerPressed || isSeekerDragged
+  // Rex seekbar touch state: tap/drag is handled by the pointer-input layer below,
+  // replacing the invisible slider this bar used before.
+  var isTouchPressed by remember { mutableStateOf(false) }
+  var isTouchDragged by remember { mutableStateOf(false) }
+  var lastHapticSecond by remember { mutableIntStateOf(Int.MIN_VALUE) }
+  val seekHaptics = rememberAppHaptics()
+  val isVisuallyInteracting = isUserInteracting || isTouchPressed || isTouchDragged
   val clipRange by ClipEditorUiState.state.collectAsState()
   val safeDuration = duration.takeIf { it.isFinite() && it > 0f } ?: 0f
-  val seekerRange = 0f..safeDuration.coerceAtLeast(0.1f)
-  val safeCommittedPosition =
-    committedPosition
-      .takeIf { it.isFinite() }
-      ?.coerceIn(seekerRange)
-      ?: seekerRange.start
-  val currentPos = positionProvider()
-  val safeThumbPosition =
-    currentPos
-      .takeIf { it.isFinite() }
-      ?.coerceIn(seekerRange)
-      ?: safeCommittedPosition
-  val seekerSegments =
-    remember(chapters, safeDuration) {
-      normalizeSeekerSegments(chapters, safeDuration)
-    }
+  val currentPosition by rememberUpdatedState(positionProvider)
   val overlayTrackHeight by animateDpAsState(
     targetValue =
       when (seekbarStyle) {
@@ -605,57 +775,54 @@ private fun SeekbarContent(
       ),
     label = "seekbar_marker_height",
   )
-  var latestInteractionPosition by remember { mutableFloatStateOf(currentPos) }
+  var latestInteractionPosition by remember { mutableFloatStateOf(0f) }
 
-  LaunchedEffect(currentPos, isUserInteracting) {
-    if (!isUserInteracting) {
-      latestInteractionPosition = currentPos
+  // Rex squeeze: while scrubbing (or swipe-seeking) the whole bar squeezes to 75%
+  // height, then springs back with a bounce when released.
+  val squeezeAnim = remember { Animatable(1f) }
+  val shouldSqueeze = isVisuallyInteracting || externalScrubbing
+  LaunchedEffect(shouldSqueeze, enableBounceAnimation) {
+    if (!enableBounceAnimation) {
+      squeezeAnim.snapTo(1f)
+      return@LaunchedEffect
+    }
+    if (shouldSqueeze) {
+      squeezeAnim.animateTo(
+        targetValue = 0.75f,
+        animationSpec =
+          spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMedium,
+          ),
+      )
+    } else {
+      delay(150)
+      squeezeAnim.animateTo(
+        targetValue = 1f,
+        animationSpec =
+          spring(
+            dampingRatio = 0.4f,
+            stiffness = Spring.StiffnessLow,
+          ),
+      )
     }
   }
 
   // Precompute skip-segment geometry fractions and colors once per (segments, duration)
-  // change instead of allocating Color objects and recomputing positions on every Canvas
-  // redraw (the overlay redraws on every position tick, ~20x/sec while scrubbing).
-  val skipSegmentOverlays =
+  // change instead of allocating Color objects and recomputing positions on every Canvas redraw.
+  val skipSpans =
     remember(skipSegments, duration) {
-      if (duration <= 0f || skipSegments.isEmpty()) {
-        emptyList()
-      } else {
-        skipSegments.map { segment ->
-          val color = segment.type.accentColor
-          SkipSegmentOverlay(
-            startFraction = (segment.startSeconds / duration).toFloat().coerceIn(0f, 1f),
-            endFraction = (segment.endSeconds / duration).toFloat().coerceIn(0f, 1f),
-            fillColor =
-              Color(
-                red = color.red * 0.74f,
-                green = color.green * 0.74f,
-                blue = color.blue * 0.74f,
-                alpha = 0.42f,
-              ),
-            edgeColor =
-              Color(
-                red = color.red * 0.58f,
-                green = color.green * 0.58f,
-                blue = color.blue * 0.58f,
-                alpha = 1f,
-              ),
-          )
-        }
-      }
+      buildSeekbarSkipSpans(skipSegments, duration)
     }
 
   val isTelevision = DeviceFormFactor.isTelevision(LocalContext.current)
   // TV remote scrubbing: the underlying Seeker is a touch-only slider (rendered at alpha 0),
   // so the seekbar is not reachable or operable by the D-pad. When focused on Android TV,
   // LEFT/RIGHT preview + commit a precise position so the remote can land on the bar and scrub.
-  var dpadSeekPosition by remember { mutableFloatStateOf(currentPos) }
+  var dpadSeekPosition by remember { mutableFloatStateOf(0f) }
   val dpadStep = (safeDuration * 0.02f).coerceIn(1f, 30f)
   val dpadBigStep = (safeDuration * 0.10f).coerceIn(5f, 120f)
   var isDpadScrubbing by remember { mutableStateOf(false) }
-  LaunchedEffect(currentPos, isDpadScrubbing) {
-    if (!isDpadScrubbing) dpadSeekPosition = currentPos
-  }
   val seekKeyModifier =
     if (isTelevision) {
       Modifier
@@ -671,6 +838,7 @@ private fun SeekbarContent(
                 val repeats = event.nativeKeyEvent.repeatCount
                 val step = if (repeats > 0) dpadBigStep else dpadStep
                 val dir = if (event.key == Key.DirectionLeft) -1f else 1f
+                if (!isDpadScrubbing) dpadSeekPosition = currentPosition()
                 isDpadScrubbing = true
                 dpadSeekPosition = (dpadSeekPosition + dir * step).coerceIn(0f, safeDuration)
                 onUserInteractionChange(true)
@@ -691,10 +859,17 @@ private fun SeekbarContent(
     }
 
   Box(
-    modifier = modifier.then(seekKeyModifier),
+    modifier =
+      modifier
+        .then(seekKeyModifier)
+        .graphicsLayer { scaleY = squeezeAnim.value },
     contentAlignment = Alignment.Center,
   ) {
     val waveSeekbarActive = showWavyVisualizer && waveFeatures != null && wavePalette != null
+    // Shared by the seekbar track and the wave's front ribbon so the first layer always
+    // matches the played-track colour instead of drifting apart from it. The white
+    // seekbar preference (Rex) paints the played track white instead of the theme color.
+    val seekbarPlayedColor = if (whiteSeekBar) Color.White else MaterialTheme.colorScheme.primary
     if (waveSeekbarActive) {
       val waveTrackHeight = if (seekbarStyle == SeekbarStyle.Wavy) 5.dp else overlayTrackHeight
       WaveVisualizerOverlay(
@@ -706,7 +881,7 @@ private fun SeekbarContent(
           if (safeDuration > 0f) (positionProvider() / safeDuration).coerceIn(0f, 1f) else 0f
         },
         trackHeight = waveTrackHeight,
-        trackColor = MaterialTheme.colorScheme.primary,
+        trackColor = seekbarPlayedColor,
         modifier = Modifier.fillMaxWidth().matchParentSize(),
       )
     }
@@ -724,8 +899,10 @@ private fun SeekbarContent(
             positionProvider = positionProvider,
             duration = duration,
             chapters = chapters,
+            skipSpans = skipSpans,
             isPaused = paused,
             isScrubbing = isVisuallyInteracting,
+            primaryColor = seekbarPlayedColor,
             loopStart = loopStart,
             loopEnd = loopEnd,
             bufferDuration = bufferDuration,
@@ -736,10 +913,11 @@ private fun SeekbarContent(
             positionProvider = positionProvider,
             duration = duration,
             chapters = chapters,
+            skipSegments = skipSegments,
             isPaused = paused,
             isScrubbing = isVisuallyInteracting,
             seekbarStyle = SeekbarStyle.Standard,
-            interactionSource = seekerInteractionSource,
+            primaryColor = seekbarPlayedColor,
             loopStart = loopStart,
             loopEnd = loopEnd,
             bufferDuration = bufferDuration,
@@ -750,9 +928,11 @@ private fun SeekbarContent(
             positionProvider = positionProvider,
             duration = duration,
             chapters = chapters,
+            skipSpans = skipSpans,
             isPaused = paused,
             isScrubbing = isVisuallyInteracting,
             useWavySeekbar = useWavySeekbar && !waveSeekbarActive,
+            primaryColor = seekbarPlayedColor,
             seekbarStyle = SeekbarStyle.Wavy,
             onSeek = { }, // Touch handled by parent
             onSeekFinished = { }, // Touch handled by parent
@@ -766,10 +946,11 @@ private fun SeekbarContent(
             positionProvider = positionProvider,
             duration = duration,
             chapters = chapters,
+            skipSegments = skipSegments,
             isPaused = paused,
             isScrubbing = isVisuallyInteracting,
             seekbarStyle = SeekbarStyle.Thick,
-            interactionSource = seekerInteractionSource,
+            primaryColor = seekbarPlayedColor,
             loopStart = loopStart,
             loopEnd = loopEnd,
             bufferDuration = bufferDuration,
@@ -780,8 +961,10 @@ private fun SeekbarContent(
             positionProvider = positionProvider,
             duration = duration,
             chapters = chapters,
+            skipSpans = skipSpans,
             isPaused = paused,
             isScrubbing = isVisuallyInteracting,
+            primaryColor = seekbarPlayedColor,
             loopStart = loopStart,
             loopEnd = loopEnd,
             bufferDuration = bufferDuration,
@@ -792,51 +975,13 @@ private fun SeekbarContent(
             positionProvider = positionProvider,
             duration = duration,
             chapters = chapters,
+            skipSpans = skipSpans,
             isPaused = paused,
             isScrubbing = isVisuallyInteracting,
-            interactionSource = seekerInteractionSource,
+            primaryColor = seekbarPlayedColor,
             loopStart = loopStart,
             loopEnd = loopEnd,
             bufferDuration = bufferDuration,
-          )
-        }
-      }
-    }
-
-    Canvas(
-      modifier =
-        Modifier
-          .fillMaxWidth()
-          .height(overlayTrackHeight)
-          .clip(RoundedCornerShape(percent = 50))
-          .align(Alignment.Center),
-    ) {
-      if (skipSegmentOverlays.isNotEmpty()) {
-        val trackHeight = size.height
-        val edgeStroke = 2.dp.toPx()
-        val minimumMarkerWidth = 2.dp.toPx().coerceAtMost(size.width)
-        skipSegmentOverlays.forEach { overlay ->
-          val requestedStartX = overlay.startFraction * size.width
-          val requestedEndX = overlay.endFraction * size.width
-          val markerWidth = maxOf(requestedEndX - requestedStartX, minimumMarkerWidth)
-          val startX = requestedStartX.coerceIn(0f, (size.width - markerWidth).coerceAtLeast(0f))
-          val endX = (startX + markerWidth).coerceAtMost(size.width)
-          drawRect(
-            color = overlay.fillColor,
-            topLeft = Offset(startX, 0f),
-            size = Size(endX - startX, trackHeight),
-          )
-          drawLine(
-            color = overlay.edgeColor,
-            start = Offset(startX, 0f),
-            end = Offset(startX, trackHeight),
-            strokeWidth = edgeStroke,
-          )
-          drawLine(
-            color = overlay.edgeColor,
-            start = Offset(endX, 0f),
-            end = Offset(endX, trackHeight),
-            strokeWidth = edgeStroke,
           )
         }
       }
@@ -859,59 +1004,114 @@ private fun SeekbarContent(
       )
     }
 
-    Seeker(
-      state = seekerState,
-      value = safeCommittedPosition,
-      thumbValue = safeThumbPosition,
-      range = seekerRange,
-      progressStartPosition = (safeCommittedPosition / seekerRange.endInclusive).coerceIn(0f, 1f),
-      readAheadValue =
-        normalizedReadAheadValue(
-          bufferPosition = bufferDuration,
-          playedPosition = safeCommittedPosition,
-          duration = safeDuration,
-        ).coerceIn(seekerRange),
-      segments = seekerSegments,
-      enabled = safeDuration > 0f,
-      interactionSource = seekerInteractionSource,
-      colors =
-        SeekerDefaults.seekerColors(
-          progressColor = MaterialTheme.colorScheme.primary,
-          trackColor = MaterialTheme.colorScheme.primary,
-          disabledProgressColor = MaterialTheme.colorScheme.primary,
-          disabledTrackColor = MaterialTheme.colorScheme.primary,
-          thumbColor = MaterialTheme.colorScheme.primary,
-          disabledThumbColor = MaterialTheme.colorScheme.primary,
-          readAheadColor = MaterialTheme.colorScheme.primary,
-        ),
-      dimensions =
-        SeekerDefaults.seekerDimensions(
-          trackHeight = 0.dp,
-          progressHeight = 0.dp,
-          thumbRadius = 0.dp,
-          gap = 0.dp,
-        ),
-      onValueChange = { newPosition ->
-        val targetPosition = newPosition.coerceIn(0f, safeDuration)
-        onUserInteractionChange(true)
-        latestInteractionPosition = targetPosition
-        onUserPositionChange(targetPosition)
-        onValueChange(targetPosition)
-      },
-      onValueChangeFinished = {
-        val targetPosition = latestInteractionPosition.coerceIn(0f, safeDuration)
-        scope.launch {
-          animatedPosition.snapTo(targetPosition)
-          onUserPositionChange(targetPosition)
-          onValueChangeFinished(targetPosition)
-          onUserInteractionChange(false)
-        }
-      },
+    // Rex seekbar touch handling: a tap seeks to the tapped spot (snapped onto a nearby
+    // chapter/bookmark stop, unless tap seeking is prevented), and a drag seeks either
+    // relative to where the drag started or by absolute finger position. Every second
+    // crossed while absolute scrubbing ticks haptics. Callbacks are read through updated state
+    // so the gesture detectors never capture stale values.
+    val currentDuration by rememberUpdatedState(safeDuration)
+    val currentOnValueChange by rememberUpdatedState(onValueChange)
+    val currentOnValueChangeFinished by rememberUpdatedState(onValueChangeFinished)
+    val currentOnUserInteractionChange by rememberUpdatedState(onUserInteractionChange)
+    val currentOnUserPositionChange by rememberUpdatedState(onUserPositionChange)
+    val currentChapters by rememberUpdatedState(chapters)
+    val seekDensity = LocalDensity.current.density
+    val isLayoutRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+
+    fun handleSeekValue(newPosition: Float, hapticsEnabled: Boolean = true) {
+      val targetPosition = newPosition.coerceIn(0f, currentDuration)
+      currentOnUserInteractionChange(true)
+      latestInteractionPosition = targetPosition
+      currentOnUserPositionChange(targetPosition)
+      val second = targetPosition.toInt()
+      if (second != lastHapticSecond) {
+        lastHapticSecond = second
+        if (hapticsEnabled) seekHaptics.tick()
+      }
+      currentOnValueChange(targetPosition)
+    }
+
+    fun handleSeekFinishedValue() {
+      val targetPosition = latestInteractionPosition.coerceIn(0f, currentDuration)
+      // A cancelled animation must never swallow the final seek or leave playback paused.
+      scope.launch { animatedPosition.snapTo(targetPosition) }
+      currentOnUserPositionChange(targetPosition)
+      currentOnValueChangeFinished(targetPosition)
+      currentOnUserInteractionChange(false)
+    }
+
+    Box(
       modifier =
         Modifier
           .fillMaxWidth()
           .height(touchAreaHeight)
-          .graphicsLayer(alpha = 0f),
+          .pointerInput(preventSeekbarTap) {
+            detectTapGestures(
+              onPress = {
+                isTouchPressed = true
+                tryAwaitRelease()
+                isTouchPressed = false
+              },
+              onTap = { offset ->
+                if (preventSeekbarTap || currentDuration <= 0f) return@detectTapGestures
+                val fraction =
+                  if (isLayoutRtl) 1f - (offset.x / size.width) else offset.x / size.width
+                val snapped =
+                  snapToNearbyStop(
+                    tapSeconds = fraction * currentDuration,
+                    stops = currentChapters.map { it.start },
+                    widthPx = size.width.toFloat(),
+                    duration = currentDuration,
+                    density = seekDensity,
+                  )
+                handleSeekValue(snapped)
+                handleSeekFinishedValue()
+              },
+            )
+          }
+          .pointerInput(useRelativeSeeking, isLayoutRtl) {
+            var dragStart = 0f
+            var dragPixels = 0f
+            detectDragGestures(
+              onDragStart = {
+                isTouchDragged = true
+                dragStart = currentPosition().takeIf { it.isFinite() }?.coerceIn(0f, currentDuration) ?: 0f
+                dragPixels = 0f
+                latestInteractionPosition = dragStart
+              },
+              onDragEnd = {
+                isTouchDragged = false
+                handleSeekFinishedValue()
+              },
+              onDragCancel = {
+                isTouchDragged = false
+                handleSeekFinishedValue()
+              },
+            ) { change, dragAmount ->
+              change.consume()
+              if (currentDuration <= 0f) return@detectDragGestures
+              val newPosition =
+                if (useRelativeSeeking) {
+                  // Anchor the drag to the displayed position, independent of decoder updates.
+                  dragPixels += if (isLayoutRtl) -dragAmount.x else dragAmount.x
+                  val target = dragStart + dragPixels / size.width.coerceAtLeast(1) * currentDuration
+                  if (target < 0f || target > currentDuration) {
+                    dragStart = target.coerceIn(0f, currentDuration)
+                    dragPixels = 0f
+                  }
+                  target
+                } else {
+                  val fraction =
+                    if (isLayoutRtl) {
+                      1f - (change.position.x / size.width)
+                    } else {
+                      change.position.x / size.width
+                    }
+                  fraction * currentDuration
+                }
+              handleSeekValue(newPosition, hapticsEnabled = !useRelativeSeeking)
+            }
+          },
     )
   }
 }
@@ -995,14 +1195,15 @@ private fun NormalSeekbar(
   positionProvider: () -> Float,
   duration: Float,
   chapters: ImmutableList<Segment>,
+  skipSpans: List<SeekbarSkipSpan> = emptyList(),
   isPaused: Boolean,
   isScrubbing: Boolean,
+  primaryColor: Color = MaterialTheme.colorScheme.primary,
   loopStart: Float? = null,
   loopEnd: Float? = null,
   bufferDuration: Float? = null,
   modifier: Modifier = Modifier,
 ) {
-  val primaryColor = MaterialTheme.colorScheme.primary
   val (readAheadAlpha, emptyAlpha) = rememberSeekbarTrackAlphas()
   val trackHeight by animateDpAsState(
     targetValue = if (isScrubbing) 6.dp else 4.dp,
@@ -1023,19 +1224,7 @@ private fun NormalSeekbar(
     label = "normal_seekbar_thumb",
   )
 
-  val chapterFractions =
-    remember(chapters, duration) {
-      if (duration <= 0f) {
-        FloatArray(0)
-      } else {
-        chapters
-          .mapNotNull {
-            val f = it.start / duration
-            if (f.isFinite() && f in 0.005f..0.995f) f else null
-          }.sorted()
-          .toFloatArray()
-      }
-    }
+  val chapterStarts = remember(chapters) { chapters.map(Segment::start) }
 
   Canvas(
     modifier = modifier.fillMaxWidth().height(32.dp),
@@ -1053,68 +1242,28 @@ private fun NormalSeekbar(
       }
     val playedPx = (totalWidth * progress).coerceIn(0f, totalWidth)
     val height = trackHeight.toPx()
-    val radius = height / 2f
     val thumbR = thumbRadiusDp.toPx()
     val gapHalf = 1.dp.toPx()
+    val segments =
+      seekbarTrackSegments(
+        chapterStarts = chapterStarts,
+        duration = duration,
+        trackWidth = totalWidth,
+        chapterGapHalf = gapHalf,
+      )
+    val bufferPx = bufferedEndPx(bufferDuration, duration, totalWidth, playedPx)
 
-    fun drawSegmentedTrack(
-      startX: Float,
-      endX: Float,
-      color: Color,
-    ) {
-      if (endX <= startX) return
-      if (chapterFractions.isEmpty()) {
-        drawRoundRect(
-          color = color,
-          topLeft = Offset(startX, centerY - radius),
-          size = Size(endX - startX, height),
-          cornerRadius = CornerRadius(radius),
-        )
-        return
-      }
-
-      var currentSegmentStart = startX
-      for (i in chapterFractions.indices) {
-        val gapCenter = chapterFractions[i] * totalWidth
-        if (gapCenter <= startX) continue
-        if (gapCenter >= endX) break
-        val segEnd = (gapCenter - gapHalf).coerceAtLeast(currentSegmentStart)
-        if (segEnd > currentSegmentStart) {
-          drawRoundRect(
-            color = color,
-            topLeft = Offset(currentSegmentStart, centerY - radius),
-            size = Size(segEnd - currentSegmentStart, height),
-            cornerRadius = CornerRadius(radius),
-          )
-        }
-        currentSegmentStart = (gapCenter + gapHalf).coerceAtMost(endX)
-      }
-      if (currentSegmentStart < endX) {
-        drawRoundRect(
-          color = color,
-          topLeft = Offset(currentSegmentStart, centerY - radius),
-          size = Size(endX - currentSegmentStart, height),
-          cornerRadius = CornerRadius(radius),
-        )
-      }
-    }
-
-    // 1. Background unplayed track
-    drawSegmentedTrack(0f, totalWidth, primaryColor.copy(alpha = emptyAlpha))
-
-    // 2. Buffer readahead track. Normal already uses a real round-rect overlay,
-    // so its cache endpoint naturally follows the same pill geometry.
-    if (bufferDuration != null && bufferDuration > 0f && duration > 0f) {
-      val bufferPx = bufferedEndPx(bufferDuration, duration, totalWidth, playedPx)
-      if (bufferPx > playedPx) {
-        drawSegmentedTrack(playedPx, bufferPx, primaryColor.copy(alpha = readAheadAlpha))
-      }
-    }
-
-    // 3. Played track
-    if (playedPx > 0f) {
-      drawSegmentedTrack(0f, playedPx, primaryColor)
-    }
+    drawSeekbarTrackSegments(
+      segments = segments,
+      playedPx = playedPx,
+      bufferedPx = bufferPx,
+      centerY = centerY,
+      trackHeight = height,
+      playedColor = primaryColor,
+      bufferedColor = primaryColor.copy(alpha = readAheadAlpha),
+      unplayedColor = primaryColor.copy(alpha = emptyAlpha),
+      skipSpans = skipSpans,
+    )
 
     // 4. Circular thumb. Keep the whole circle inside the canvas at 0%/100%; a
     // thumb centred directly on the canvas edge is clipped into a flat semicircle.
@@ -1160,6 +1309,7 @@ private fun SquigglySeekbar(
   positionProvider: () -> Float,
   duration: Float,
   chapters: ImmutableList<Segment>,
+  skipSpans: List<SeekbarSkipSpan> = emptyList(),
   isPaused: Boolean,
   isScrubbing: Boolean,
   useWavySeekbar: Boolean,
@@ -1170,8 +1320,8 @@ private fun SquigglySeekbar(
   loopEnd: Float? = null,
   bufferDuration: Float? = null,
   modifier: Modifier = Modifier,
+  primaryColor: Color = MaterialTheme.colorScheme.primary,
 ) {
-  val primaryColor = MaterialTheme.colorScheme.primary
   val (readAheadAlpha, emptyAlpha) = rememberSeekbarTrackAlphas()
   val surfaceVariant = MaterialTheme.colorScheme.surfaceVariant
 
@@ -1348,6 +1498,8 @@ private fun SquigglySeekbar(
         totalProgressPx
       }
 
+    val resolvedSkips = resolveSeekbarSkipSpans(skipSpans, totalWidth, 3.dp.toPx())
+
     fun distanceAtX(x: Float): Float {
       var low = 0f
       var high = wavyPathMeasure.length
@@ -1358,55 +1510,125 @@ private fun SquigglySeekbar(
       return (low + high) / 2f
     }
 
-    fun drawRoundedWaveSegment(
-      startX: Float,
-      endX: Float,
+    fun drawWavePiece(
+      pieceStart: Float,
+      pieceEnd: Float,
+      leftCapRound: Boolean,
+      rightCapRound: Boolean,
+      segStart: Float,
+      segEnd: Float,
       color: Color,
     ) {
-      if (endX <= startX) return
-      val thickness = minOf(strokeWidth, endX - startX)
-      val radius = thickness / 2f
-      val startDistance = distanceAtX(startX + radius)
-      val endDistance = distanceAtX(endX - radius)
-      if (endDistance <= startDistance) {
-        drawCircle(color, radius, wavyPathMeasure.getPosition(startDistance))
+      if (pieceEnd <= pieceStart) return
+      if (leftCapRound && rightCapRound) {
+        val thickness = minOf(strokeWidth, pieceEnd - pieceStart)
+        val radius = thickness / 2f
+        val startDistance = distanceAtX(pieceStart + radius)
+        val endDistance = distanceAtX(pieceEnd - radius)
+        if (endDistance <= startDistance) {
+          drawCircle(color, radius, wavyPathMeasure.getPosition(startDistance))
+          return
+        }
+        wavySegmentPath.reset()
+        // Real path endpoints leave room for their round caps inside each exact range.
+        wavyPathMeasure.getSegment(startDistance, endDistance, wavySegmentPath, startWithMoveTo = true)
+        drawPath(
+          path = wavySegmentPath,
+          color = color,
+          style = Stroke(width = thickness, cap = StrokeCap.Round),
+        )
         return
       }
-      wavySegmentPath.reset()
-      // Real path endpoints leave room for their round caps inside each exact range.
-      wavyPathMeasure.getSegment(startDistance, endDistance, wavySegmentPath, startWithMoveTo = true)
-      drawPath(
-        path = wavySegmentPath,
-        color = color,
-        style = Stroke(width = thickness, cap = StrokeCap.Round),
-      )
+
+      val radius = strokeWidth / 2f
+      val pathStartX =
+        if (leftCapRound) pieceStart + radius else (pieceStart - strokeWidth).coerceAtLeast(segStart)
+      val pathEndX =
+        if (rightCapRound) pieceEnd - radius else (pieceEnd + strokeWidth).coerceAtMost(segEnd)
+      val startDistance = distanceAtX(pathStartX.coerceIn(0f, totalWidth))
+      val endDistance = distanceAtX(pathEndX.coerceIn(0f, totalWidth))
+      val clipLeft = if (leftCapRound) (pieceStart - 2f).coerceAtLeast(0f) else pieceStart
+      val clipRight = if (rightCapRound) (pieceEnd + 2f).coerceAtMost(totalWidth) else pieceEnd
+      if (clipRight <= clipLeft) return
+
+      clipRect(left = clipLeft, top = 0f, right = clipRight, bottom = size.height) {
+        if (endDistance <= startDistance) {
+          drawCircle(color, radius, wavyPathMeasure.getPosition(startDistance))
+        } else {
+          wavySegmentPath.reset()
+          wavyPathMeasure.getSegment(startDistance, endDistance, wavySegmentPath, startWithMoveTo = true)
+          drawPath(
+            path = wavySegmentPath,
+            color = color,
+            style = Stroke(width = strokeWidth, cap = StrokeCap.Round),
+          )
+        }
+      }
     }
 
-    fun drawPathWithGaps(
-      startX: Float,
-      endX: Float,
-      color: Color,
+    fun drawWaveRange(
+      rangeStart: Float,
+      rangeEnd: Float,
+      normalColor: Color,
+      pickSkipColor: (ResolvedSeekbarSkipSpan) -> Color,
     ) {
-      if (endX <= startX) return
+      if (rangeEnd <= rangeStart) return
+
+      fun emitPhysicalSegment(
+        segStart: Float,
+        segEnd: Float,
+      ) {
+        if (segEnd <= segStart) return
+        if (resolvedSkips.isEmpty()) {
+          drawWavePiece(
+            pieceStart = segStart,
+            pieceEnd = segEnd,
+            leftCapRound = true,
+            rightCapRound = true,
+            segStart = segStart,
+            segEnd = segEnd,
+            color = normalColor,
+          )
+          return
+        }
+        forEachColoredSubRange(
+          rangeStart = segStart,
+          rangeEnd = segEnd,
+          skipSpans = resolvedSkips,
+          normalColor = normalColor,
+          pickSkipColor = pickSkipColor,
+        ) { x0, x1, color ->
+          drawWavePiece(
+            pieceStart = x0,
+            pieceEnd = x1,
+            leftCapRound = x0 <= segStart + 0.01f,
+            rightCapRound = x1 >= segEnd - 0.01f,
+            segStart = segStart,
+            segEnd = segEnd,
+            color = color,
+          )
+        }
+      }
+
       if (duration <= 0f || chapterFractions.isEmpty()) {
-        drawRoundedWaveSegment(startX, endX, color)
+        emitPhysicalSegment(rangeStart, rangeEnd)
         return
       }
 
-      var segmentStart = startX
+      var segmentStart = rangeStart
       for (i in chapterFractions.indices) {
         val gapCenter = chapterFractions[i] * totalWidth
-        if (gapCenter < startX) continue
-        if (gapCenter > endX) break
-        val gapStart = (gapCenter - gapHalf).coerceAtLeast(startX)
-        val gapEnd = (gapCenter + gapHalf).coerceAtMost(endX)
+        if (gapCenter < rangeStart) continue
+        if (gapCenter > rangeEnd) break
+        val gapStart = (gapCenter - gapHalf).coerceAtLeast(rangeStart)
+        val gapEnd = (gapCenter + gapHalf).coerceAtMost(rangeEnd)
         if (gapStart > segmentStart) {
-          drawRoundedWaveSegment(segmentStart, gapStart, color)
+          emitPhysicalSegment(segmentStart, gapStart)
         }
         segmentStart = gapEnd
       }
-      if (segmentStart < endX) {
-        drawRoundedWaveSegment(segmentStart, endX, color)
+      if (segmentStart < rangeEnd) {
+        emitPhysicalSegment(segmentStart, rangeEnd)
       }
     }
 
@@ -1429,13 +1651,14 @@ private fun SquigglySeekbar(
         playedColor = primaryColor,
         bufferedColor = bufferColor,
         unplayedColor = unplayedColor,
+        skipSpans = skipSpans,
       )
     } else {
       // The unplayed path is the base layer, then cache and played are painted on
       // top. Keeping this order allows the rounded cache terminal to reveal the
       // correct unplayed color beneath its curved corners.
       if (transitionEnabled) {
-        drawPathWithGaps(0f, totalWidth, unplayedColor)
+        drawWaveRange(0f, totalWidth, unplayedColor) { it.unplayedColor }
       } else {
         drawLine(
           color = surfaceVariant.copy(alpha = 0.4f),
@@ -1447,10 +1670,10 @@ private fun SquigglySeekbar(
       }
 
       if (bufferPx > totalProgressPx) {
-        drawPathWithGaps(totalProgressPx, bufferPx, bufferColor)
+        drawWaveRange(totalProgressPx, bufferPx, bufferColor) { it.bufferedColor }
       }
 
-      drawPathWithGaps(0f, totalProgressPx, primaryColor)
+      drawWaveRange(0f, totalProgressPx, primaryColor) { it.playedColor }
     }
 
     // Vertical Bar Thumb
@@ -1518,14 +1741,15 @@ private fun SlimSeekbar(
   positionProvider: () -> Float,
   duration: Float,
   chapters: ImmutableList<Segment>,
+  skipSpans: List<SeekbarSkipSpan> = emptyList(),
   isPaused: Boolean,
   isScrubbing: Boolean,
+  primaryColor: Color = MaterialTheme.colorScheme.primary,
   loopStart: Float? = null,
   loopEnd: Float? = null,
   bufferDuration: Float? = null,
   modifier: Modifier = Modifier,
 ) {
-  val primaryColor = MaterialTheme.colorScheme.primary
   val (readAheadAlpha, emptyAlpha) = rememberSeekbarTrackAlphas()
 
   // Height breathes like other seekbars:
@@ -1605,6 +1829,7 @@ private fun SlimSeekbar(
       playedColor = playedColor,
       bufferedColor = primaryColor.copy(alpha = readAheadAlpha),
       unplayedColor = unplayedColor,
+      skipSpans = skipSpans,
     )
 
     // A-B loop markers
@@ -1637,8 +1862,10 @@ private fun LiquidSeekbar(
   positionProvider: () -> Float,
   duration: Float,
   chapters: ImmutableList<Segment>,
+  skipSpans: List<SeekbarSkipSpan> = emptyList(),
   isPaused: Boolean,
   isScrubbing: Boolean,
+  primaryColor: Color = MaterialTheme.colorScheme.primary,
   interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
   loopStart: Float? = null,
   loopEnd: Float? = null,
@@ -1646,7 +1873,7 @@ private fun LiquidSeekbar(
   modifier: Modifier = Modifier,
 ) {
   val glassSettings = rememberLiquidGlassSettings()
-  val accentColor = MaterialTheme.colorScheme.primary
+  val accentColor = primaryColor
   // Scoped only to the playback Liquid seekbar; preference sliders keep their own colors.
   val liquidThumbFilm =
     androidx.compose.ui.graphics.lerp(
@@ -1783,6 +2010,7 @@ private fun LiquidSeekbar(
           playedColor = accentColor,
           bufferedColor = accentColor.copy(alpha = readAheadAlpha),
           unplayedColor = accentColor.copy(alpha = emptyAlpha),
+          skipSpans = skipSpans,
         )
 
         // Loop markers
@@ -2091,10 +2319,7 @@ fun SeekbarStyleLivePreview(
   var showSkipMarkers by rememberSaveable { mutableStateOf(true) }
   var showLoop by rememberSaveable { mutableStateOf(false) }
   var isUserInteracting by remember { mutableStateOf(false) }
-  val interactionSource = remember { MutableInteractionSource() }
-  val isPressed by interactionSource.collectIsPressedAsState()
-  val isDragged by interactionSource.collectIsDraggedAsState()
-  val isInteracting = isUserInteracting || isPressed || isDragged
+  val isInteracting = isUserInteracting
   val scope = rememberCoroutineScope()
   val animatedPosition = remember { Animatable(position) }
   val lifecycleOwner = LocalLifecycleOwner.current
@@ -2157,7 +2382,6 @@ fun SeekbarStyleLivePreview(
     }
     SeekbarContent(
       positionProvider = { position },
-      committedPosition = position,
       duration = duration,
       chapters = if (showChapters) chapters else persistentListOf(),
       skipSegments = if (showSkipMarkers) skipMarkers else persistentListOf(),
@@ -2175,7 +2399,6 @@ fun SeekbarStyleLivePreview(
       onValueChangeFinished = { position = it },
       scope = scope,
       animatedPosition = animatedPosition,
-      interactionSource = interactionSource,
       showClipRange = false,
       modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).height(56.dp),
     )
@@ -2393,9 +2616,11 @@ fun StandardSeekbar(
   position: Float,
   duration: Float,
   chapters: ImmutableList<Segment>,
+  skipSegments: ImmutableList<SkipSegment> = persistentListOf(),
   isPaused: Boolean = false,
   isScrubbing: Boolean = false,
   seekbarStyle: SeekbarStyle = SeekbarStyle.Standard,
+  primaryColor: Color = MaterialTheme.colorScheme.primary,
   interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
   loopStart: Float? = null,
   loopEnd: Float? = null,
@@ -2405,9 +2630,11 @@ fun StandardSeekbar(
   positionProvider = { position },
   duration = duration,
   chapters = chapters,
+  skipSegments = skipSegments,
   isPaused = isPaused,
   isScrubbing = isScrubbing,
   seekbarStyle = seekbarStyle,
+  primaryColor = primaryColor,
   interactionSource = interactionSource,
   loopStart = loopStart,
   loopEnd = loopEnd,
@@ -2420,16 +2647,17 @@ fun StandardSeekbar(
   positionProvider: () -> Float,
   duration: Float,
   chapters: ImmutableList<Segment>,
+  skipSegments: ImmutableList<SkipSegment> = persistentListOf(),
   isPaused: Boolean = false,
   isScrubbing: Boolean = false,
   seekbarStyle: SeekbarStyle = SeekbarStyle.Standard,
+  primaryColor: Color = MaterialTheme.colorScheme.primary,
   interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
   loopStart: Float? = null,
   loopEnd: Float? = null,
   bufferDuration: Float? = null,
   modifier: Modifier = Modifier,
 ) {
-  val primaryColor = MaterialTheme.colorScheme.primary
   val (readAheadAlpha, emptyAlpha) = rememberSeekbarTrackAlphas()
   val isPressed by interactionSource.collectIsPressedAsState()
   val isDragged by interactionSource.collectIsDraggedAsState()
@@ -2464,6 +2692,7 @@ fun StandardSeekbar(
   val isThick = seekbarStyle == SeekbarStyle.Thick
   val baseTrackHeight = if (isThick) 16.dp else 8.dp
   val chapterStarts = remember(chapters) { chapters.map(Segment::start) }
+  val skipSpans = remember(skipSegments, duration) { buildSeekbarSkipSpans(skipSegments, duration) }
   val thumbWidth by animateDpAsState(
     targetValue =
       when {
@@ -2521,6 +2750,7 @@ fun StandardSeekbar(
       playedColor = primaryColor,
       bufferedColor = primaryColor.copy(alpha = readAheadAlpha),
       unplayedColor = primaryColor.copy(alpha = emptyAlpha),
+      skipSpans = skipSpans,
     )
 
     if ((loopStart != null || loopEnd != null) && safeDuration > 0f) {

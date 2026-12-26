@@ -110,7 +110,7 @@ mpvRx pushes the mpv-android experience further with deep customization, thermal
 
 | Feature | Description |
 |---|---|
-| **Shader-Based HDR Pipeline** | Powered by [hdr-toys](https://github.com/natural-harmonia-gropius/hdr-toys): Astra tone mapping and Bottosson gamut mapping, with the shader chains of its own profiles |
+| **Shader-Based HDR Pipeline** | Powered by [hdr-toys](https://github.com/natural-harmonia-gropius/hdr-toys): Astra tone mapping and Flores gamut mapping, with the shader chains of its own profiles |
 | **Five HDR Modes** | Linear Passthrough (hdr-toys HDR output, default), BT.2100 PQ (HDR10), BT.2100 HLG, BT.2020 gamut mapping, Linear HDR |
 | **SDR-to-HDR Boost** | Boost SDR content into HDR range when using Linear HDR pipeline |
 | **GPU Deband** | CPU (gradfun) or GPU deband with configurable iterations, threshold, range, grain |
@@ -492,6 +492,7 @@ Thank you to the player projects, music apps, libraries, and individual contribu
 | [Playback & player projects](CITATION.md#playback--player-projects) | mpv-android, mpvExtended, mpvKt, MpvRex, Next Player, Neo Player |
 | [Music & media apps](CITATION.md#music--media-apps) | PixelPlayer, Gramophone, AFinity, Chora, BitChord |
 | [Video processing & streaming](CITATION.md#video-processing--streaming) | hdr-toys, anacrolix/torrent |
+| Lyrics | [applemusic-like-lyrics](https://github.com/amll-dev/applemusic-like-lyrics), [taglib](https://github.com/Kyant0/taglib) |
 
 > Special thanks to [SunnyVishnu3](https://github.com/SunnyVishnu3) for the `yt-dlp` native integration and SDK 29+ bypass logic.
 

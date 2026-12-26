@@ -11,6 +11,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
@@ -79,18 +80,42 @@ internal val LocalPlayerHdrOutputEnabled = staticCompositionLocalOf { false }
  */
 internal val LocalPlayerLiquidGlassActive = staticCompositionLocalOf<Boolean?> { null }
 
+internal enum class LiquidGlassPlayerKind {
+  Video,
+  Audio,
+}
+
+/** Which player hosts this subtree; null outside players, where only the master toggle decides. */
+internal val LocalLiquidGlassPlayerKind = staticCompositionLocalOf<LiquidGlassPlayerKind?> { null }
+
+@Composable
+internal fun liquidGlassMasterAndKindEnabled(kind: LiquidGlassPlayerKind?): Boolean {
+  val preferences = koinInject<AppearancePreferences>()
+  val enabled by preferences.liquidGlassEnabled.collectAsState()
+  val inVideoPlayer by preferences.liquidGlassInVideoPlayer.collectAsState()
+  val inAudioPlayer by preferences.liquidGlassInAudioPlayer.collectAsState()
+  val kindEnabled =
+    when (kind) {
+      LiquidGlassPlayerKind.Video -> inVideoPlayer
+      LiquidGlassPlayerKind.Audio -> inAudioPlayer
+      null -> true
+    }
+  return enabled && kindEnabled
+}
+
 /**
  * Whether live Liquid Glass controls apply here. They fall back to their regular form when the
  * renderer cannot be sampled; panel materials separately retain a translucent, non-sampling fallback.
  */
 @Composable
-fun liquidGlassActive(): Boolean {
-  val preferences = koinInject<AppearancePreferences>()
-  val enabled by preferences.liquidGlassEnabled.collectAsState()
-  // Frosted and Liquid Glass are mutually exclusive; Frosted wins if both were restored.
-  val frosted by preferences.frostedEffectEnabled.collectAsState()
-  return enabled && !frosted && LocalPlayerLiquidGlassActive.current != false
-}
+fun liquidGlassActive(): Boolean =
+  liquidGlassMasterAndKindEnabled(LocalLiquidGlassPlayerKind.current) &&
+    LocalPlayerLiquidGlassActive.current != false
+
+/** Kind-explicit variant for player roots that run before their kind local is provided. */
+@Composable
+internal fun liquidGlassActive(kind: LiquidGlassPlayerKind): Boolean =
+  liquidGlassMasterAndKindEnabled(kind) && LocalPlayerLiquidGlassActive.current != false
 
 object LiquidControlColors {
   val accent: Color
@@ -140,10 +165,15 @@ data class LiquidGlassSettings(
     )
 }
 
+internal val LocalGlassSettings = compositionLocalOf<LiquidGlassSettings?> { null }
+
 @Composable
-fun rememberLiquidGlassSettings(): LiquidGlassSettings {
+fun rememberLiquidGlassSettings(): LiquidGlassSettings =
+  LocalGlassSettings.current ?: collectGlassSettings(LocalPlayerHdrOutputEnabled.current)
+
+@Composable
+internal fun collectGlassSettings(hdrVideoOutput: Boolean): LiquidGlassSettings {
   val preferences = koinInject<AppearancePreferences>()
-  val hdrVideoOutput = LocalPlayerHdrOutputEnabled.current
   val opacity by preferences.liquidGlassOpacity.collectAsState()
   val blur by preferences.liquidGlassBlur.collectAsState()
   val refractionHeight by preferences.liquidGlassRefractionHeight.collectAsState()

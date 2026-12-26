@@ -133,7 +133,7 @@ class MPVView(
     val mediaCodecEmbed = decoderPreferences.mediaCodecEmbed.get()
     setTextureRendering(
       shouldUseTextureRendering(
-        liquidGlass = appearancePreferences.liquidGlassEnabled.get(),
+        liquidGlass = appearancePreferences.liquidGlassEnabled.get() && appearancePreferences.liquidGlassInVideoPlayer.get(),
         hdrOutput = decoderPreferences.hdrScreenOutput.get(),
         liquidGlassInHdr = appearancePreferences.liquidGlassInHdr.get(),
         mediaCodecEmbed = mediaCodecEmbed,
@@ -404,8 +404,16 @@ class MPVView(
   }
 
   fun getVideoOutAspect(): Double? {
-    // Try to get aspect from video-params/aspect first
-    val rawAspect = PlaybackSession.getPropertyDouble("video-params/aspect")
+    // video-params/aspect includes video-aspect-override (Stretch and custom ratios), so bypass it
+    // whenever an override is active and fall back to the un-overridden stored dimensions.
+    val aspectOverride = PlaybackSession.getPropertyDouble("video-aspect-override")
+    val hasAspectOverride = aspectOverride != null && aspectOverride.isFinite() && aspectOverride > 0.0
+    val rawAspect =
+      if (hasAspectOverride) {
+        null
+      } else {
+        PlaybackSession.getPropertyDouble("video-params/aspect")
+      }
     // Before the first decoded frame video-params is absent and width/height below are the
     // container's unrotated size, so use the container's rotation instead of assuming 0.
     val rotate = PlaybackSession.getPropertyInt("video-params/rotate") ?: rotationBeforeDecode()
@@ -505,8 +513,7 @@ class MPVView(
     if (!MpvConfigOverridePolicy.ownsAny(MpvConfigControlledFeatures.HDR_OUTPUT)) {
       applyHdrScreenOutputOptions(
         mode = hdrScreenMode,
-        displayPeakNits =
-          hdrEffectiveDisplayPeakNits(context, decoderPreferences.hdrDisplayPeakNits.get()),
+        displayPeakNits = hdrToysDisplayPeakNits(context),
         boostSdrToHdr = inputs.boostSdrToHdr,
       )
     }
@@ -667,8 +674,7 @@ class MPVView(
         if (hdrMode != selection.hdrMode) {
           applyHdrScreenOutputProperties(
             mode = hdrMode,
-            displayPeakNits =
-              hdrEffectiveDisplayPeakNits(context, decoderPreferences.hdrDisplayPeakNits.get()),
+            displayPeakNits = hdrToysDisplayPeakNits(context),
             boostSdrToHdr = awaitInitInputs().boostSdrToHdr,
           )
         }
@@ -1073,6 +1079,9 @@ class MPVView(
       // Auto-detect font provider (system fonts, embedded fonts, etc.)
       add("sub-font-provider" to "auto")
       add("sub-vsfilter-bidi-compat" to if (subtitlesPreferences.forceRtlSubtitles.get()) "yes" else "no")
+      val removeHI = if (subtitlesPreferences.removeHI.get()) "yes" else "no"
+      add("sub-filter-sdh" to removeHI)
+      add("sub-filter-sdh-harder" to removeHI)
 
       // Delay for both primary and secondary (secondary-sub-delay exists in official mpv).
       add("sub-delay" to subDelay)

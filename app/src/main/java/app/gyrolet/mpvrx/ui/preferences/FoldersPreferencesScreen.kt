@@ -163,6 +163,8 @@ object FoldersPreferencesScreen : ScrollableSettingsScreen {
     val minFileBytes by preferences.minimumMediaFileSizeBytes.collectAsState()
     val whitelist by preferences.whitelistedFolders.collectAsState()
     val whitelistEnabled by preferences.whitelistEnabled.collectAsState()
+    val audioWhitelist by preferences.whitelistedAudioFolders.collectAsState()
+    val audioWhitelistEnabled by preferences.audioWhitelistEnabled.collectAsState()
     val noLimitLabel = stringResource(R.string.pref_filter_no_limit)
     var libraryTaskRunning by remember { mutableStateOf(false) }
     var confirmClearCache by remember { mutableStateOf(false) }
@@ -326,7 +328,7 @@ object FoldersPreferencesScreen : ScrollableSettingsScreen {
       ProvideExpressivePreferenceLocals {
         LazyColumn(
           state = settingsListState,
-          modifier = Modifier.fillMaxSize().padding(padding).then(settingsHighlight),
+          modifier = Modifier.fillMaxSize().settingsScaffoldPadding(padding).then(settingsHighlight),
           contentPadding = settingsContentPadding(PaddingValues(bottom = 24.dp)),
         ) {
           item(key = "media-settings") {
@@ -335,7 +337,7 @@ object FoldersPreferencesScreen : ScrollableSettingsScreen {
                 position = PreferenceSectionPosition.First,
                 title = stringResource(R.string.pref_media_library_section),
                 modifier = Modifier.settingsSearchTarget(R.string.pref_folders_title),
-                topPadding = 8.dp,
+                topPadding = 12.dp,
               )
               Column(
                 modifier = Modifier.padding(horizontal = 16.dp),
@@ -503,9 +505,16 @@ object FoldersPreferencesScreen : ScrollableSettingsScreen {
                   title = stringResource(R.string.pref_whitelist_title),
                   summary =
                     when {
-                      !whitelistEnabled -> stringResource(R.string.pref_whitelist_disabled)
-                      whitelist.isEmpty() -> stringResource(R.string.pref_whitelist_empty)
-                      else -> stringResource(R.string.pref_whitelist_count, whitelist.size)
+                      !whitelistEnabled && !audioWhitelistEnabled -> stringResource(R.string.pref_whitelist_disabled)
+                      (if (whitelistEnabled) whitelist.size else 0) +
+                        (if (audioWhitelistEnabled) audioWhitelist.size else 0) == 0 ->
+                        stringResource(R.string.pref_whitelist_empty)
+                      else ->
+                        stringResource(
+                          R.string.pref_whitelist_count,
+                          (if (whitelistEnabled) whitelist.size else 0) +
+                            (if (audioWhitelistEnabled) audioWhitelist.size else 0),
+                        )
                     },
                   icon = Icons.RoundedFilled.Folder,
                   shape = rememberConnectedShape(1, 2, ConnectedLayout.Vertical),
@@ -706,7 +715,7 @@ object FolderBlacklistScreen : Screen {
         }
       },
     ) { padding ->
-      Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+      Column(modifier = Modifier.fillMaxSize().settingsScaffoldPadding(padding).padding(bottom = padding.calculateBottomPadding())) {
         if (!selectionState.isInSelectionMode) {
           FolderListIntro(stringResource(R.string.pref_blacklist_summary))
         }
@@ -790,22 +799,37 @@ object FolderWhitelistScreen : Screen {
   override fun Content() {
     val context = LocalContext.current
     val backstack = LocalBackStack.current
+    val coroutineScope = rememberCoroutineScope()
     val preferences = koinInject<FoldersPreferences>()
-    val whitelist by preferences.whitelistedFolders.collectAsState()
+    val whitelistedAllFolders by preferences.whitelistedFolders.collectAsState()
+    val whitelistedAudioFolders by preferences.whitelistedAudioFolders.collectAsState()
     val whitelistEnabled by preferences.whitelistEnabled.collectAsState()
-    val sortedWhitelist = remember(whitelist) { whitelist.sorted() }
+    val audioWhitelistEnabled by preferences.audioWhitelistEnabled.collectAsState()
+    var selectionState by remember { mutableStateOf(SelectionState<String>()) }
+    var showClearAllDialog by remember { mutableStateOf(false) }
+    var showAddDialog by remember { mutableStateOf(false) }
+    var isLoading by remember { mutableStateOf(false) }
+    var availableFolders by remember { mutableStateOf<List<VideoFolder>>(emptyList()) }
+    val allWhitelistedFolders =
+      remember(whitelistedAllFolders, whitelistedAudioFolders) {
+        (whitelistedAllFolders + whitelistedAudioFolders).toList().sorted()
+      }
     val (listState, highlight) =
       rememberSettingsSearchList(FolderWhitelistScreen, MaterialTheme.colorScheme.primary)
-    val whitelistPicker =
-      rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if (uri != null) {
-          // A MediaStore-backed folder can be selected using SAF without changing scan roots.
-          val folder = ScopedHiddenFolderScanner.localPathOf(uri) ?: uri.toString()
-          preferences.whitelistedFolders.set(preferences.whitelistedFolders.get() + folder)
-          preferences.whitelistEnabled.set(true)
-          invalidateLibraryScan(context)
+
+    fun openAddDialog() {
+      showAddDialog = true
+      isLoading = true
+      coroutineScope.launch(Dispatchers.IO) {
+        try {
+          availableFolders = scanAllMediaFolders(context.applicationContext as Application)
+        } finally {
+          isLoading = false
         }
       }
+    }
+
+    BackHandler(enabled = selectionState.isInSelectionMode) { selectionState = selectionState.clear() }
 
     Scaffold(
       topBar = {
@@ -813,50 +837,80 @@ object FolderWhitelistScreen : Screen {
           title = stringResource(R.string.pref_whitelist_title),
           colors = TopAppBarDefaults.topAppBarColors(),
           forceHeadlineSmall = true,
-          isInSelectionMode = false,
-          selectedCount = 0,
-          totalCount = 0,
-          onCancelSelection = {},
-          onBackClick = { backstack.popSafely() },
+          isInSelectionMode = selectionState.isInSelectionMode,
+          selectedCount = selectionState.selectedCount,
+          totalCount = allWhitelistedFolders.size,
+          onCancelSelection = { selectionState = selectionState.clear() },
+          onBackClick = {
+            if (selectionState.isInSelectionMode) {
+              selectionState = selectionState.clear()
+            } else {
+              backstack.popSafely()
+            }
+          },
+          onDeleteClick = {
+            preferences.removeWhitelistedFolders(selectionState.selectedIds)
+            invalidateLibraryScan(context)
+            selectionState = selectionState.clear()
+          },
+          onSelectAll = { selectionState = selectionState.selectAll(allWhitelistedFolders) },
+          onInvertSelection = { selectionState = selectionState.invertSelection(allWhitelistedFolders) },
+          onDeselectAll = { selectionState = selectionState.clear() },
+          additionalActions = {
+            if (!selectionState.isInSelectionMode && allWhitelistedFolders.isNotEmpty()) {
+              BrowserTopBarActionButton(
+                icon = Icons.RoundedFilled.Clear,
+                contentDescription = stringResource(R.string.pref_folders_clear_all),
+                onClick = { showClearAllDialog = true },
+                tint = MaterialTheme.colorScheme.error,
+              )
+            }
+          },
+          useRemoveIcon = true,
         )
       },
       bottomBar = {
-        FolderListAddBar(
-          text = stringResource(R.string.pref_whitelist_add),
-          onClick = { whitelistPicker.launch(null) },
-          modifier = Modifier.settingsSearchTarget(R.string.pref_whitelist_add),
-        )
+        if (!selectionState.isInSelectionMode) {
+          FolderListAddBar(
+            text = stringResource(R.string.pref_whitelist_add),
+            onClick = ::openAddDialog,
+            modifier = Modifier.settingsSearchTarget(R.string.pref_whitelist_add),
+          )
+        }
       },
     ) { padding ->
-      Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-        FolderListIntro(stringResource(R.string.pref_whitelist_summary))
-        ProvideExpressivePreferenceLocals {
-          PreferenceCard {
-            SwitchPreference(
-              modifier = Modifier.settingsSearchTarget(R.string.pref_whitelist_enable),
-              value = whitelistEnabled,
-              onValueChange = { enabled ->
-                if (enabled && whitelist.isEmpty()) {
-                  whitelistPicker.launch(null)
-                } else {
-                  preferences.whitelistEnabled.set(enabled)
-                  invalidateLibraryScan(context)
-                }
-              },
-              title = { Text(stringResource(R.string.pref_whitelist_enable)) },
-              summary = {
-                Text(
-                  if (whitelist.isEmpty()) {
-                    stringResource(R.string.pref_whitelist_empty)
+      Column(modifier = Modifier.fillMaxSize().settingsScaffoldPadding(padding).padding(bottom = padding.calculateBottomPadding())) {
+        if (!selectionState.isInSelectionMode) {
+          FolderListIntro(stringResource(R.string.pref_whitelist_summary))
+          ProvideExpressivePreferenceLocals {
+            PreferenceCard {
+              SwitchPreference(
+                modifier = Modifier.settingsSearchTarget(R.string.pref_whitelist_enable),
+                value = whitelistEnabled || audioWhitelistEnabled,
+                onValueChange = { enabled ->
+                  if (enabled && allWhitelistedFolders.isEmpty()) {
+                    openAddDialog()
                   } else {
-                    stringResource(R.string.pref_whitelist_count, whitelist.size)
-                  },
-                )
-              },
-            )
+                    preferences.whitelistEnabled.set(enabled && whitelistedAllFolders.isNotEmpty())
+                    preferences.audioWhitelistEnabled.set(enabled && whitelistedAudioFolders.isNotEmpty())
+                    invalidateLibraryScan(context)
+                  }
+                },
+                title = { Text(stringResource(R.string.pref_whitelist_enable)) },
+                summary = {
+                  Text(
+                    if (allWhitelistedFolders.isEmpty()) {
+                      stringResource(R.string.pref_whitelist_empty)
+                    } else {
+                      stringResource(R.string.pref_whitelist_count, allWhitelistedFolders.size)
+                    },
+                  )
+                },
+              )
+            }
           }
         }
-        if (sortedWhitelist.isEmpty()) {
+        if (allWhitelistedFolders.isEmpty()) {
           Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             EmptyState(
               icon = Icons.RoundedFilled.Folder,
@@ -871,20 +925,71 @@ object FolderWhitelistScreen : Screen {
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(AppConnectedShapeTokens.spacing),
           ) {
-            itemsIndexed(sortedWhitelist, key = { _, path -> path }) { index, path ->
-              WhitelistedFolderItem(
-                folderPath = path,
-                shape = rememberConnectedShape(index, sortedWhitelist.size, ConnectedLayout.Vertical),
-                active = whitelistEnabled,
+            itemsIndexed(allWhitelistedFolders, key = { _, path -> path }) { index, folderPath ->
+              val isVideo = folderPath in whitelistedAllFolders
+              val isAudio = folderPath in whitelistedAudioFolders
+              val scope =
+                when {
+                  isVideo && isAudio -> BlacklistScope.BOTH
+                  isVideo -> BlacklistScope.VIDEO_ONLY
+                  else -> BlacklistScope.AUDIO_ONLY
+                }
+              BlacklistedFolderItem(
+                folderPath = folderPath,
+                shape = rememberConnectedShape(index, allWhitelistedFolders.size, ConnectedLayout.Vertical),
+                scope = scope,
+                isSelected = selectionState.isSelected(folderPath),
+                isInSelectionMode = selectionState.isInSelectionMode,
+                icon = Icons.RoundedFilled.Folder,
                 onRemove = {
-                  preferences.whitelistedFolders.set(preferences.whitelistedFolders.get() - path)
+                  preferences.removeWhitelistedFolder(folderPath)
                   invalidateLibraryScan(context)
+                },
+                onScopeChange = { newScope ->
+                  preferences.addWhitelistedFolders(setOf(folderPath), newScope)
+                  invalidateLibraryScan(context)
+                },
+                onLongClick = { selectionState = selectionState.toggle(folderPath) },
+                onClick = {
+                  if (selectionState.isInSelectionMode) selectionState = selectionState.toggle(folderPath)
                 },
               )
             }
           }
         }
       }
+    }
+    if (showAddDialog) {
+      AddFolderDialog(
+        folders = availableFolders,
+        blacklistedFolders = allWhitelistedFolders.toSet(),
+        isLoading = isLoading,
+        scopeLabelRes = R.string.folder_whitelist_scope,
+        onDismiss = { showAddDialog = false },
+        onAddFolders = { folders, scope ->
+          preferences.addWhitelistedFolders(folders, scope)
+          invalidateLibraryScan(context)
+        },
+      )
+    }
+    if (showClearAllDialog) {
+      AlertDialog(
+        onDismissRequest = { showClearAllDialog = false },
+        title = { Text(stringResource(R.string.pref_folders_clear_all_confirm_title)) },
+        text = { Text(stringResource(R.string.pref_folders_clear_all_confirm_message)) },
+        confirmButton = {
+          TextButton(onClick = {
+            preferences.clearAllWhitelistedFolders()
+            invalidateLibraryScan(context)
+            showClearAllDialog = false
+          }) { Text(stringResource(R.string.generic_confirm)) }
+        },
+        dismissButton = {
+          TextButton(onClick = { showClearAllDialog = false }) {
+            Text(stringResource(R.string.generic_cancel))
+          }
+        },
+      )
     }
   }
 }
@@ -1309,15 +1414,17 @@ private fun HiddenScanModeButton(
       horizontalArrangement = Arrangement.Center,
       verticalAlignment = Alignment.CenterVertically,
     ) {
-      if (checked) {
-        Icon(
-          Icons.RoundedFilled.Check,
-          contentDescription = null,
-          tint = if (enabled) colors.primary else colors.onSurfaceVariant,
-          modifier = Modifier.size(16.dp),
-        )
-        Spacer(modifier = Modifier.size(4.dp))
+      Box(modifier = Modifier.size(16.dp), contentAlignment = Alignment.Center) {
+        if (checked) {
+          Icon(
+            Icons.RoundedFilled.Check,
+            contentDescription = null,
+            tint = if (enabled) colors.primary else colors.onSurfaceVariant,
+            modifier = Modifier.size(16.dp),
+          )
+        }
       }
+      Spacer(modifier = Modifier.size(4.dp))
       Text(
         title,
         style = MaterialTheme.typography.labelMedium,
@@ -1347,13 +1454,16 @@ private fun CompactHiddenScanOption(
         Modifier
           .fillMaxWidth()
           .clickable(enabled = enabled) { onCheckedChange(!checked) }
-          .padding(horizontal = 12.dp, vertical = 6.dp),
+          .padding(
+            horizontal = SettingsLayout.rowHorizontalPadding,
+            vertical = SettingsLayout.rowVerticalPadding,
+          ),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
       Text(
         text = title,
-        style = MaterialTheme.typography.bodyMediumEmphasized,
+        style = MaterialTheme.typography.bodyLargeEmphasized,
         modifier = Modifier.weight(1f),
         maxLines = 1,
       )
@@ -1415,14 +1525,14 @@ private fun HiddenScanSettingsCard(
       shape = shape,
       colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
     ) {
-      Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
+      Column(modifier = Modifier.fillMaxWidth().padding(SettingsLayout.rowHorizontalPadding)) {
         Row(
           modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
           verticalAlignment = Alignment.CenterVertically,
         ) {
           Text(
             text = stringResource(R.string.pref_hidden_scan_per_mode_title),
-            style = MaterialTheme.typography.titleSmall,
+            style = MaterialTheme.typography.bodyLargeEmphasized,
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.weight(1f).semantics { heading() },
           )
@@ -1432,7 +1542,7 @@ private fun HiddenScanSettingsCard(
         }
         Text(
           text = stringResource(R.string.pref_hidden_scan_enable_in),
-          style = MaterialTheme.typography.labelMedium,
+          style = MaterialTheme.typography.bodyMedium,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
           modifier = Modifier.padding(bottom = 8.dp),
         )
@@ -1474,16 +1584,9 @@ private fun HiddenScanSettingsCard(
       onCheckedChange = onMarkerChanged,
       shape = rememberConnectedShape(offset + 1, groupSize, ConnectedLayout.Vertical),
     )
-    CompactHiddenScanOption(
-      title = stringResource(R.string.pref_hidden_scan_dot),
-      checked = dotEnabled,
-      enabled = enabled,
-      onCheckedChange = onDotChanged,
-      shape = rememberConnectedShape(offset + 2, groupSize, ConnectedLayout.Vertical),
-    )
     Card(
       modifier = Modifier.fillMaxWidth(),
-      shape = rememberConnectedShape(offset + 3, groupSize, ConnectedLayout.Vertical),
+      shape = rememberConnectedShape(offset + 2, groupSize, ConnectedLayout.Vertical),
       colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
     ) {
       LazyRow(
@@ -1535,6 +1638,13 @@ private fun HiddenScanSettingsCard(
         }
       }
     }
+    CompactHiddenScanOption(
+      title = stringResource(R.string.pref_hidden_scan_dot),
+      checked = dotEnabled,
+      enabled = enabled,
+      onCheckedChange = onDotChanged,
+      shape = rememberConnectedShape(offset + 3, groupSize, ConnectedLayout.Vertical),
+    )
   }
 
   if (showAddMarkerDialog) {
@@ -1600,6 +1710,7 @@ private fun BlacklistedFolderItem(
   onScopeChange: (BlacklistScope) -> Unit,
   onLongClick: () -> Unit,
   onClick: () -> Unit,
+  icon: app.gyrolet.mpvrx.ui.icons.AppIcon = Icons.RoundedFilled.FolderOff,
 ) {
   val selectionColor by animateColorAsState(
     targetValue =
@@ -1628,7 +1739,7 @@ private fun BlacklistedFolderItem(
       if (isInSelectionMode) {
         Checkbox(checked = isSelected, onCheckedChange = null, modifier = Modifier.size(40.dp))
       } else {
-        FolderRowIcon(icon = Icons.RoundedFilled.FolderOff, tinted = true)
+        FolderRowIcon(icon = icon, tinted = true)
       }
       Spacer(Modifier.width(14.dp))
       Column(
@@ -1693,6 +1804,7 @@ private fun AddFolderDialog(
   isLoading: Boolean,
   onDismiss: () -> Unit,
   onAddFolders: (Set<String>, BlacklistScope) -> Unit,
+  scopeLabelRes: Int = R.string.folder_blacklist_scope,
 ) {
   var selectionState by remember { mutableStateOf(SelectionState<String>()) }
   var showDropdown by remember { mutableStateOf(false) }
@@ -1826,7 +1938,7 @@ private fun AddFolderDialog(
         HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
         Text(
-          text = stringResource(R.string.folder_blacklist_scope),
+          text = stringResource(scopeLabelRes),
           style = MaterialTheme.typography.labelMedium,
           color = MaterialTheme.colorScheme.primary,
         )

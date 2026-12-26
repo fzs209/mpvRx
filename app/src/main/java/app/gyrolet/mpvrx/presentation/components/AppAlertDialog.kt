@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialogDefaults
 import androidx.compose.material3.BasicAlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -32,8 +34,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
-import app.gyrolet.mpvrx.ui.frosted.frostedEffectActive
-import app.gyrolet.mpvrx.ui.frosted.frostedGlass
+import app.gyrolet.mpvrx.ui.components.rememberPopupBlur
 import app.gyrolet.mpvrx.ui.theme.AppConnectedShapeTokens
 import app.gyrolet.mpvrx.ui.theme.ConnectedLayout
 import app.gyrolet.mpvrx.ui.theme.appDialogEnter
@@ -62,44 +63,46 @@ fun AppAlertDialog(
   tonalElevation: Dp = AlertDialogDefaults.TonalElevation,
   properties: DialogProperties = DialogProperties(),
   singleRowActions: Boolean = false,
+  /** Scroll the body when it exceeds the height left in landscape; leave off for lazy bodies. */
+  scrollableBody: Boolean = false,
 ) {
   val colors = MaterialTheme.colorScheme
-  val maximumHeight = (LocalConfiguration.current.screenHeightDp.dp - 48.dp).coerceAtLeast(120.dp)
+  val configuration = LocalConfiguration.current
+  // Short windows are landscape phones: give the body the height the larger
+  // portrait insets/padding used to squeeze out from under it.
+  val compactHeight = configuration.screenHeightDp < 500
+  val maximumHeight =
+    (configuration.screenHeightDp.dp - if (compactHeight) 24.dp else 48.dp).coerceAtLeast(120.dp)
+  val sectionPadding = if (compactHeight) 12.dp else 20.dp
+  val bodyScrollState = rememberScrollState()
   val hasHeader = title != null || icon != null
   val sections = (if (hasHeader) 1 else 0) + (if (text != null) 1 else 0) + 1
   val bodyIndex = if (hasHeader) 1 else 0
-  // Frosted: the shell's gradient fill + lit rim replace the opaque surface and its border.
-  val frosted = frostedEffectActive()
-  val effectiveContainerColor = if (frosted) Color.Transparent else containerColor
+  val popupBlur = rememberPopupBlur(containerColor, shape)
+  val surfaceColor = popupBlur?.surfaceColor ?: containerColor
   BasicAlertDialog(onDismissRequest = onDismissRequest, modifier = modifier, properties = properties) {
     Surface(
-      modifier =
-        Modifier.appDialogEnter().then(
-          if (frosted) Modifier.frostedGlass(shape, containerColor) else Modifier,
-        ),
+      modifier = Modifier.appDialogEnter().then(popupBlur?.modifier ?: Modifier),
       shape = shape,
-      color = effectiveContainerColor,
-      border =
-        if (frosted) {
-          null
-        } else {
-          BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.45f))
-        },
-      tonalElevation = if (frosted) 0.dp else tonalElevation,
+      color = surfaceColor,
+      border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.45f)),
+      tonalElevation = if (popupBlur != null) 0.dp else tonalElevation,
     ) {
       Column(
-        modifier = Modifier.widthIn(min = 280.dp, max = 560.dp).heightIn(max = maximumHeight).padding(8.dp),
+        modifier =
+          Modifier.widthIn(min = 280.dp, max = 560.dp).heightIn(max = maximumHeight)
+            .padding(if (compactHeight) 4.dp else 8.dp),
         verticalArrangement = Arrangement.spacedBy(AppConnectedShapeTokens.spacing),
       ) {
         if (hasHeader) {
           Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = rememberConnectedShape(0, sections, ConnectedLayout.Vertical),
-            color = effectiveContainerColor,
+            color = surfaceColor,
             contentColor = titleContentColor,
           ) {
             Row(
-              modifier = Modifier.padding(20.dp),
+              modifier = Modifier.padding(sectionPadding),
               horizontalArrangement = Arrangement.spacedBy(16.dp),
               verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -126,10 +129,13 @@ fun AppAlertDialog(
           Surface(
             modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
             shape = rememberConnectedShape(bodyIndex, sections, ConnectedLayout.Vertical),
-            color = effectiveContainerColor,
+            color = surfaceColor,
             contentColor = textContentColor,
           ) {
-            Box(Modifier.padding(20.dp)) {
+            Box(
+              Modifier.padding(sectionPadding)
+                .then(if (scrollableBody) Modifier.verticalScroll(bodyScrollState) else Modifier),
+            ) {
               ProvideTextStyle(MaterialTheme.typography.bodyLarge) { text() }
             }
           }
@@ -137,7 +143,7 @@ fun AppAlertDialog(
         Surface(
           modifier = Modifier.fillMaxWidth(),
           shape = rememberConnectedShape(sections - 1, sections, ConnectedLayout.Vertical),
-          color = effectiveContainerColor,
+          color = surfaceColor,
         ) {
           if (singleRowActions) {
             // Keep Cancel beside split confirmations while their status label changes width.

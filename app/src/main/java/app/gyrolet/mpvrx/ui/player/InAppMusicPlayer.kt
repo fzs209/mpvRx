@@ -92,6 +92,7 @@ import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.gyrolet.mpvrx.preferences.AudioPreferences
+import app.gyrolet.mpvrx.preferences.PlayerPreferences
 import app.gyrolet.mpvrx.preferences.preference.collectAsState
 import app.gyrolet.mpvrx.ui.background.BackdropGate
 import app.gyrolet.mpvrx.ui.player.controls.AudioPlayerScreen
@@ -173,6 +174,8 @@ class InAppMusicSheetState internal constructor(
 
   // Geometry in root coordinates, recorded during layout so the first moving frame is placed.
   internal var miniBounds by mutableStateOf(Rect.Zero)
+  internal var miniArtworkBounds by mutableStateOf(Rect.Zero)
+  internal var fullArtworkBounds by mutableStateOf(Rect.Zero)
   internal var miniCornerRadius by mutableFloatStateOf(0f)
   internal var miniLayer: GraphicsLayer? = null
   internal var hostOrigin by mutableStateOf(Offset.Zero)
@@ -681,6 +684,22 @@ private fun InAppMusicPlayerContent(
       viewModel.detachHost(host)
     }
   }
+  // The in-app player lives in the browser's window, so it has to apply the same
+  // keep-screen-on policy PlayerActivity applies to its own window: the display must not
+  // time out while the expanded player is on screen, e.g. while reading fullscreen lyrics.
+  val paused by PlaybackSession.propBoolean["pause"].collectAsStateWithLifecycle()
+  val playerPreferences = org.koin.compose.koinInject<PlayerPreferences>()
+  val keepScreenOnWhenPaused by playerPreferences.keepScreenOnWhenPaused.collectAsState()
+  val keepScreenOn = state.isSettledOpen && (paused != true || keepScreenOnWhenPaused)
+  DisposableEffect(activity, keepScreenOn) {
+    val window = activity.window
+    if (keepScreenOn) {
+      window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    } else {
+      window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+    onDispose { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+  }
   AudioPlayerScreen(
     viewModel = viewModel,
     onBackPress = { state.collapse() },
@@ -790,4 +809,7 @@ private class InAppMusicPlayerHost(
   override fun onQueueShuffleChanged(enabled: Boolean) {
     PlaybackSession.setShuffleEnabled(enabled)
   }
+
+  // Scrub-settled-at-end goes through the detached EOF owner, like the transport above.
+  override fun handleSeekSettledAtEnd(): Boolean = MediaPlaybackService.handleSeekSettledAtEndFromApp()
 }

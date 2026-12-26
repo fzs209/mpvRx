@@ -7,7 +7,6 @@ package app.gyrolet.mpvrx.ui.liquidglass
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
@@ -15,33 +14,23 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.dp
-import app.gyrolet.mpvrx.preferences.AppearancePreferences
-import app.gyrolet.mpvrx.preferences.preference.collectAsState
-import app.gyrolet.mpvrx.ui.frosted.frostedEffectActive
-import app.gyrolet.mpvrx.ui.frosted.frostedGlass
 import app.gyrolet.mpvrx.ui.theme.AppMotion
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.highlight.Highlight
 import com.kyant.backdrop.shadow.InnerShadow
 import com.kyant.backdrop.shadow.Shadow
-import org.koin.compose.koinInject
 
 /** Surface treatment is independent of whether the renderer exposes a sampleable video layer. */
 internal val LocalPlayerGlassSurfaceActive = staticCompositionLocalOf { false }
 
 /**
- * Keep the panel material enabled when native HDR prevents live video sampling.
- * The cheap Frosted effect counts too: it draws the same translucent panel without
- * sampling the video, so sheets stay frosted in HDR and on old Android.
+ * Keep the panel material enabled when native HDR prevents live video sampling, while still
+ * honouring the per-player Liquid Glass toggles via [LocalLiquidGlassPlayerKind].
  */
 @Composable
-internal fun playerGlassSurfaceEnabled(): Boolean {
-  val preferences = koinInject<AppearancePreferences>()
-  val liquid by preferences.liquidGlassEnabled.collectAsState()
-  val frosted by preferences.frostedEffectEnabled.collectAsState()
-  return liquid || frosted
-}
+internal fun playerGlassSurfaceEnabled(): Boolean =
+  liquidGlassMasterAndKindEnabled(LocalLiquidGlassPlayerKind.current)
 
 @Composable
 internal fun playerGlassContainerColor(
@@ -59,13 +48,6 @@ internal fun Modifier.playerGlassSurface(
   enabled: Boolean = true,
 ): Modifier {
   if (!enabled) return this
-  // Frosted-only mode (Liquid Glass off): gradient fill + lit rim only. No backdrop is
-  // sampled, so nothing forces the player onto a TextureView and HDR is untouched.
-  val liquidPreference by koinInject<AppearancePreferences>().liquidGlassEnabled.collectAsState()
-  if (frostedEffectActive() && !liquidPreference) {
-    return outsideShadow(shape, radius = 16.dp, color = Color.Black.copy(alpha = 0.25f))
-      .frostedGlass(shape, containerColor)
-  }
   val settings = rememberLiquidGlassSettings()
   val reducedMotion = AppMotion.shouldReduceMotion()
   val tint =

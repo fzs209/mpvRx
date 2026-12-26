@@ -233,7 +233,6 @@ internal fun PlayerSettingsPanel(
             Box(
               Modifier
                 .fillMaxSize()
-                .padding(horizontal = 4.dp)
                 .padding(bottom = 4.dp)
                 .clipToBounds(),
             ) {
@@ -247,7 +246,7 @@ internal fun PlayerSettingsPanel(
                   Modifier.fillMaxSize()
                 },
               ) {
-                ScreenNavDisplay(backStack = backStack, onBack = back) { screen ->
+                ScreenNavDisplay(backStack = backStack, onBack = back, purePeekSlide = true) { screen ->
                   when (screen) {
                     PlayerSettingsHome ->
                       SettingsPanelHome(categories, query, { query = it }, backStack) {
@@ -398,7 +397,7 @@ private fun SettingsPanelHome(
     }
     LazyColumn(
       modifier = Modifier.weight(1f),
-      contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+      contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
       verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
       if (query.isNotBlank()) {

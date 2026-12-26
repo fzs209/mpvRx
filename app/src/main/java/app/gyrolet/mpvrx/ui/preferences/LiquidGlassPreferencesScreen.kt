@@ -76,6 +76,8 @@ object LiquidGlassPreferencesScreen : ScrollableSettingsScreen {
     val supported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val enabled by preferences.liquidGlassEnabled.collectAsState()
     val glassInHdr by preferences.liquidGlassInHdr.collectAsState()
+    val glassInVideoPlayer by preferences.liquidGlassInVideoPlayer.collectAsState()
+    val glassInAudioPlayer by preferences.liquidGlassInAudioPlayer.collectAsState()
     var showHdrWarning by rememberSaveable { mutableStateOf(false) }
 
     if (showHdrWarning) {
@@ -104,7 +106,7 @@ object LiquidGlassPreferencesScreen : ScrollableSettingsScreen {
         val (listState, highlight) =
           rememberSettingsSearchList(LiquidGlassPreferencesScreen, MaterialTheme.colorScheme.primary)
         BoxWithConstraints(
-          modifier = Modifier.fillMaxSize().padding(padding),
+          modifier = Modifier.fillMaxSize().settingsScaffoldPadding(padding),
         ) {
           val compactPreview = maxHeight < 420.dp
           Column(Modifier.fillMaxSize()) {
@@ -122,7 +124,8 @@ object LiquidGlassPreferencesScreen : ScrollableSettingsScreen {
             ) {
               item {
                 Row(
-                  modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
+                  modifier =
+                    Modifier.fillMaxWidth().padding(horizontal = SettingsLayout.horizontalMargin, vertical = 10.dp),
                   verticalAlignment = Alignment.CenterVertically,
                   horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
@@ -155,8 +158,7 @@ object LiquidGlassPreferencesScreen : ScrollableSettingsScreen {
                   PreferenceCard {
                     SwitchPreference(
                       value = enabled && supported,
-                      // Enabling Liquid Glass first disables the Frosted effect.
-                      onValueChange = { preferences.setLiquidGlassEnabled(it) },
+                      onValueChange = preferences.liquidGlassEnabled::set,
                       title = { Text(stringResource(R.string.pref_appearance_liquid_glass_title)) },
                       summary = {
                         Text(
@@ -189,6 +191,34 @@ object LiquidGlassPreferencesScreen : ScrollableSettingsScreen {
                       },
                       enabled = enabled && supported,
                       modifier = Modifier.settingsSearchTarget(R.string.pref_liquid_glass_in_hdr_title),
+                    )
+                    PreferenceDivider()
+                    SwitchPreference(
+                      value = glassInVideoPlayer,
+                      onValueChange = preferences.liquidGlassInVideoPlayer::set,
+                      title = { Text(stringResource(R.string.pref_liquid_glass_in_video_player_title)) },
+                      summary = {
+                        Text(
+                          text = stringResource(R.string.pref_liquid_glass_in_video_player_summary),
+                          color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                      },
+                      enabled = enabled && supported,
+                      modifier = Modifier.settingsSearchTarget(R.string.pref_liquid_glass_in_video_player_title),
+                    )
+                    PreferenceDivider()
+                    SwitchPreference(
+                      value = glassInAudioPlayer,
+                      onValueChange = preferences.liquidGlassInAudioPlayer::set,
+                      title = { Text(stringResource(R.string.pref_liquid_glass_in_audio_player_title)) },
+                      summary = {
+                        Text(
+                          text = stringResource(R.string.pref_liquid_glass_in_audio_player_summary),
+                          color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                      },
+                      enabled = enabled && supported,
+                      modifier = Modifier.settingsSearchTarget(R.string.pref_liquid_glass_in_audio_player_title),
                     )
                   }
                 }

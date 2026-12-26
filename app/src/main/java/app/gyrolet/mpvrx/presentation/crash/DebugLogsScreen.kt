@@ -165,12 +165,13 @@ internal fun DebugLogsScreen(onNavigateBack: () -> Unit) {
     }
   }
 
-  fun allCapturedText(includeDeviceInfo: Boolean = false): String =
+  suspend fun allCapturedText(includeDeviceInfo: Boolean = false): String = withContext(Dispatchers.IO) {
     buildDebugLogText(
       entries = AppLogBuffer.snapshot(),
       includeDeviceInfo = includeDeviceInfo,
       maxBytes = logSizeMb.coerceIn(1, 10) * 1024 * 1024,
     )
+  }
 
   fun togglePause() {
     if (isPaused) {
@@ -250,8 +251,8 @@ internal fun DebugLogsScreen(onNavigateBack: () -> Unit) {
                 enabled = liveEntries.isNotEmpty(),
                 onClick = {
                   menuExpanded = false
-                  val text = allCapturedText(includeDeviceInfo = true)
                   scope.launch {
+                    val text = allCapturedText(includeDeviceInfo = true)
                     val file =
                       withContext(Dispatchers.IO) {
                         createDebugLogsShareFile(context, text)
@@ -272,8 +273,8 @@ internal fun DebugLogsScreen(onNavigateBack: () -> Unit) {
                 enabled = liveEntries.isNotEmpty(),
                 onClick = {
                   menuExpanded = false
-                  val text = allCapturedText(includeDeviceInfo = true)
                   scope.launch {
+                    val text = allCapturedText(includeDeviceInfo = true)
                     val configUri = preferences.mpvConfStorageUri.get()
                     if (configUri.isBlank()) {
                       Toast.makeText(context, R.string.debug_logs_config_required, Toast.LENGTH_LONG).show()
@@ -300,11 +301,13 @@ internal fun DebugLogsScreen(onNavigateBack: () -> Unit) {
                 enabled = liveEntries.isNotEmpty(),
                 onClick = {
                   menuExpanded = false
-                  SafeClipboard.copyPlainText(
-                    context = context,
-                    label = "mpvrx_debug_logs",
-                    text = allCapturedText(),
-                  )
+                  scope.launch {
+                    SafeClipboard.copyPlainText(
+                      context = context,
+                      label = "mpvrx_debug_logs",
+                      text = allCapturedText(),
+                    )
+                  }
                 },
               )
               DropdownMenuItem(
@@ -657,14 +660,17 @@ private fun shareDebugLogsFile(
 }
 
 /**
- * Writes the log text to a `logs` subfolder of the user-selected configuration folder.
+ * Writes debug logs and crash reports to separate subfolders in the selected configuration tree.
  * Returns the written file, or null when the text was blank or could not be written.
  */
-private fun saveDebugLogsToConfigDir(
+internal fun saveDebugLogsToConfigDir(
   context: Context,
   configUri: String,
   text: String,
+  crashReport: Boolean = false,
 ): DocumentFile? {
+  val directory = if (crashReport) "crashes" else CONFIG_LOG_DIR_NAME
+  val prefix = if (crashReport) "crash-" else DEBUG_LOG_FILE_PREFIX
   if (text.isBlank()) return null
 
   return runCatching {
@@ -672,11 +678,11 @@ private fun saveDebugLogsToConfigDir(
       openPersistedTreeDocument(context, configUri, requireWrite = true)
         ?: error("Configuration folder is not writable")
     val logDirectory =
-      root.findChildIgnoreCase(CONFIG_LOG_DIR_NAME) ?: root.createDirectory(CONFIG_LOG_DIR_NAME)
+      root.findChildIgnoreCase(directory) ?: root.createDirectory(directory)
         ?: error("Could not create configuration logs folder")
     check(logDirectory.isDirectory && logDirectory.canWrite()) { "Configuration logs folder is not writable" }
     val file =
-      logDirectory.createFile("text/plain", "$DEBUG_LOG_FILE_PREFIX${System.currentTimeMillis()}.txt")
+      logDirectory.createFile("text/plain", "$prefix${System.currentTimeMillis()}.txt")
         ?: error("Could not create debug log file")
     try {
       val output =
@@ -688,11 +694,13 @@ private fun saveDebugLogsToConfigDir(
       throw error
     }
 
-    listTreeFilesSafely(logDirectory)
-      .filter { candidate -> candidate.isFile && candidate.name?.startsWith(DEBUG_LOG_FILE_PREFIX) == true }
-      .sortedByDescending { it.name }
-      .drop(DEBUG_LOG_KEEP)
-      .forEach { candidate -> val _ = runCatching { candidate.delete() } }
+    if (!crashReport) {
+      listTreeFilesSafely(logDirectory)
+        .filter { candidate -> candidate.isFile && candidate.name?.startsWith(DEBUG_LOG_FILE_PREFIX) == true }
+        .sortedByDescending { it.name }
+        .drop(DEBUG_LOG_KEEP)
+        .forEach { candidate -> val _ = runCatching { candidate.delete() } }
+    }
 
     file
   }.onFailure { error -> Log.w(DEBUG_LOG_TAG, "Could not save debug logs to selected configuration folder", error) }

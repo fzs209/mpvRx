@@ -33,14 +33,6 @@ class DecoderPreferences(
   val hdrScreenMode = preferenceStore.getEnum("hdr_screen_mode", HdrScreenMode.defaultMode)
   val lastHdrMode = preferenceStore.getEnum("hdr_last_selected_mode", HdrScreenMode.defaultMode)
 
-  /**
-   * Manual HDR display peak in nits, or 0 for auto (the display's desired HDR luminance).
-   * Panels that advertise a peak they cannot sustain (e.g. 1000 nits advertised over a
-   * ~500-nit panel) need a lower value; it feeds both `target-peak` and, on FongMi builds,
-   * `--android-display-peak`.
-   */
-  val hdrDisplayPeakNits = preferenceStore.getInt("hdr_display_peak_nits", 0)
-
   // Older builds stored the per-option settings, a mode preset, or a single
   // Dolby Vision toggle. Seed FongMi's output policy from whichever choice a
   // device already made; the policy is the source of truth after this.

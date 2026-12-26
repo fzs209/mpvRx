@@ -99,7 +99,6 @@ private val liveAudioSettings =
     R.string.pref_audio_pitch_correction_title,
     R.string.pref_audio_volume_normalization_title,
     R.string.pref_audio_drc_title,
-    R.string.pref_audio_spatial_title,
     R.string.pref_audio_channels,
     R.string.pref_audio_volume_boost_cap,
     R.string.pref_audio_output_title,
@@ -110,6 +109,7 @@ private val liveSubtitleSettings =
   setOf(
     R.string.player_sheets_sub_override_ass,
     R.string.pref_subtitles_secondary_pinch_zoom,
+    R.string.pref_subtitles_remove_hi_title,
     // These configure the next manual search, which can be performed in the current video.
     R.string.pref_subtitle_search_title,
     R.string.pref_subtitles_search_mode_title,
@@ -154,8 +154,6 @@ private val settingNativeOptions =
     R.string.pref_audio_pitch_correction_title to setOf("audio-pitch-correction"),
     R.string.pref_audio_volume_normalization_title to setOf("af"),
     R.string.pref_audio_drc_title to setOf("af"),
-    R.string.pref_audio_spatial_title to setOf("af"),
-    R.string.pref_audio_skip_silence_title to setOf("af"),
     R.string.pref_audio_crossfade_title to setOf("audio-crossfade"),
     R.string.pref_audio_channels to setOf("af", "audio-channels"),
     R.string.pref_audio_volume_boost_cap to setOf("volume-max"),
@@ -170,6 +168,7 @@ private val settingNativeOptions =
         "secondary-sub-pos",
       ),
     R.string.pref_subtitles_secondary_pinch_zoom to setOf("sub-scale", "secondary-sub-scale"),
+    R.string.pref_subtitles_remove_hi_title to setOf("sub-filter-sdh", "sub-filter-sdh-harder"),
     R.string.pref_decoder_try_hw_dec_title to setOf("hwdec", "hwdec-codecs"),
     R.string.pref_decoder_mediacodec_embed_title to setOf("vo", "hwdec"),
     R.string.pref_decoder_dolby_vision_title to MpvConfigControlledFeatures.DOLBY_VISION,

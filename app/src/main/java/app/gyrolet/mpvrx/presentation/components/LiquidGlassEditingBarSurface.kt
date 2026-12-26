@@ -4,8 +4,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -13,8 +15,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import app.gyrolet.mpvrx.preferences.AppearancePreferences
 import app.gyrolet.mpvrx.preferences.preference.collectAsState
-import app.gyrolet.mpvrx.ui.frosted.frostedEffectActive
-import app.gyrolet.mpvrx.ui.frosted.frostedGlass
 import app.gyrolet.mpvrx.ui.liquidglass.drawCapsuleTint
 import app.gyrolet.mpvrx.ui.liquidglass.liquidGlassEffects
 import app.gyrolet.mpvrx.ui.liquidglass.outsideShadow
@@ -70,16 +70,10 @@ fun LiquidGlassEditingBarSurface(
         onDrawSurface = { drawCapsuleTint(settings.surfaceColor(glassColor)) },
       )
     } else {
-      Modifier
-        .outsideShadow(shape, radius = 8.dp)
-        .then(
-          if (frostedEffectActive()) {
-            Modifier.frostedGlass(shape, fallbackColor)
-          } else {
-            Modifier.clip(shape).background(fallbackColor)
-          },
-        )
+      Modifier.outsideShadow(shape, radius = 8.dp).clip(shape).background(fallbackColor)
     }
 
-  Box(modifier = surfaceModifier, content = content)
+  CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
+    Box(modifier = surfaceModifier, content = content)
+  }
 }

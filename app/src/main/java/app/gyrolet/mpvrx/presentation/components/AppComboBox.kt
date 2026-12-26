@@ -34,6 +34,7 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.contentColorFor
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -47,7 +48,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -61,11 +61,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
+import app.gyrolet.mpvrx.ui.components.rememberPopupBlur
 import app.gyrolet.mpvrx.ui.icons.Icon
 import app.gyrolet.mpvrx.ui.icons.Icons
 import app.gyrolet.mpvrx.ui.player.controls.components.tvFocusHighlight
-import app.gyrolet.mpvrx.ui.frosted.frostedEffectActive
-import app.gyrolet.mpvrx.ui.frosted.frostedGlass
 import app.gyrolet.mpvrx.ui.theme.AppMotion
 import androidx.compose.material3.ExposedDropdownMenuBox as MaterialExposedDropdownMenuBox
 import app.gyrolet.mpvrx.presentation.components.AppTextField as OutlinedTextField
@@ -350,43 +349,41 @@ fun ExposedDropdownMenuBoxScope.AppComboBoxMenu(
   content: @Composable ColumnScope.() -> Unit,
 ) {
   val connection = LocalAppComboBoxConnection.current
-  val frosted = frostedEffectActive()
-  val menuShape =
-    if (connection?.menuAbove == true) {
-      AppComboBoxDefaults.ConnectedMenuAboveShape
-    } else {
-      AppComboBoxDefaults.ConnectedMenuShape
-    }
-  val menuContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+  val containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+  val popupBlur = rememberPopupBlur(containerColor, enabled = expanded)
+  val popupContentColor = popupBlur?.contentColor ?: contentColorFor(containerColor)
   // The exposed menu honors PrimaryEditable/SecondaryEditable anchors, keeping the IME and
   // text field focused while typing. A regular focusable DropdownMenu steals that focus.
   ExposedDropdownMenu(
     expanded = expanded,
     onDismissRequest = onDismissRequest,
-    modifier =
-      modifier
-        .heightIn(max = AppComboBoxDefaults.MenuMaxHeight)
-        .then(if (frosted) Modifier.frostedGlass(menuShape, menuContainerColor) else Modifier),
+    modifier = modifier.heightIn(max = AppComboBoxDefaults.MenuMaxHeight).then(popupBlur?.modifier ?: Modifier),
     matchAnchorWidth = true,
-    shape = menuShape,
-    containerColor = if (frosted) Color.Transparent else menuContainerColor,
-    border =
-      if (frosted) {
-        null
+    shape =
+      if (connection?.menuAbove ==
+        true
+      ) {
+        AppComboBoxDefaults.ConnectedMenuAboveShape
       } else {
-        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+        AppComboBoxDefaults.ConnectedMenuShape
       },
+    containerColor = popupBlur?.surfaceColor ?: containerColor,
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
     content = {
       val popupView = LocalView.current
-      Column(
-        modifier =
-          Modifier.fillMaxWidth().onGloballyPositioned {
-            val location = IntArray(2)
-            popupView.rootView.getLocationOnScreen(location)
-            connection?.menuTop = location[1].toFloat()
-          },
-        content = content,
-      )
+      CompositionLocalProvider(
+        LocalContentColor provides popupContentColor,
+      ) {
+        Column(
+          modifier =
+            Modifier.fillMaxWidth().onGloballyPositioned {
+              val location = IntArray(2)
+              popupView.rootView.getLocationOnScreen(location)
+              connection?.menuTop = location[1].toFloat()
+            },
+          content = content,
+        )
+      }
     },
   )
 }

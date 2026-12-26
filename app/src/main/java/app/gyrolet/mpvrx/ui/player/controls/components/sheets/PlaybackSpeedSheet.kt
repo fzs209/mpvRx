@@ -26,8 +26,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -62,7 +62,6 @@ fun PlaybackSpeedSheet(
   onDismissRequest: () -> Unit,
   speedControlEnabled: Boolean = true,
   pitchCorrectionEnabled: Boolean = true,
-  skipSilenceEnabled: Boolean = true,
   modifier: Modifier = Modifier,
 ) {
   val speedHaptics =
@@ -79,7 +78,7 @@ fun PlaybackSpeedSheet(
   }
   // Slider drags stay local (label live) and commit once on release: writing
   // speed on every drag tick re-trims the native audio queue each time.
-  var sliderSpeed by remember(speed) { mutableFloatStateOf(speed) }
+  var sliderSpeed by remember(speed) { mutableFloatStateOf(speed.coerceIn(0.1f, 4f)) }
   PlayerSheet(
     onDismissRequest = onDismissRequest,
     title = stringResource(R.string.btn_label_speed),
@@ -114,7 +113,7 @@ fun PlaybackSpeedSheet(
             if (!stackValue) valueLabel()
             RepeatingIconButton(
               onClick = {
-                sliderSpeed = (sliderSpeed - 0.05f).coerceAtLeast(0.05f)
+                sliderSpeed = (sliderSpeed - 0.05f).coerceAtLeast(0.1f)
                 adjustSpeed(sliderSpeed)
               },
               enabled = speedControlEnabled,
@@ -178,9 +177,11 @@ fun PlaybackSpeedSheet(
         ) {
           items(speedPresets, key = { it }) { presetSpeed ->
             val isDefault = defaultPresets.any { kotlin.math.abs(it - presetSpeed) < 0.001f }
+            val isSelected = kotlin.math.abs(presetSpeed - sliderSpeed) < 0.01f
+            val frostedGlass = app.gyrolet.mpvrx.ui.liquidglass.LocalPlayerGlassSurfaceActive.current
 
             FilterChip(
-              selected = kotlin.math.abs(presetSpeed - sliderSpeed) < 0.01f,
+              selected = isSelected,
               onClick = {
                 sliderSpeed = presetSpeed
                 if (kotlin.math.abs(presetSpeed - speed) > 0.001f) {
@@ -191,22 +192,39 @@ fun PlaybackSpeedSheet(
               label = { Text("${presetSpeed.toFixed(2)}") },
               leadingIcon = null,
               enabled = speedControlEnabled,
+              border =
+                if (frostedGlass) {
+                  androidx.compose.foundation.BorderStroke(
+                    1.dp,
+                    MaterialTheme.colorScheme.onSurface.copy(alpha = if (isSelected) 0.34f else 0.14f),
+                  )
+                } else {
+                  androidx.compose.material3.FilterChipDefaults.filterChipBorder(
+                    enabled = speedControlEnabled,
+                    selected = isSelected,
+                  )
+                },
               colors =
                 androidx.compose.material3.FilterChipDefaults.filterChipColors(
                   containerColor =
-                    if (isDefault) {
-                      playerSheetSelectionColor(false)
-                    } else {
-                      MaterialTheme.colorScheme.tertiaryContainer
+                    when {
+                      frostedGlass -> playerSheetSelectionColor(false)
+                      isDefault -> playerSheetSelectionColor(false)
+                      else -> MaterialTheme.colorScheme.tertiaryContainer
                     },
                   labelColor =
-                    if (isDefault) {
-                      MaterialTheme.colorScheme.onSurface
-                    } else {
-                      MaterialTheme.colorScheme.onTertiaryContainer
+                    when {
+                      frostedGlass -> MaterialTheme.colorScheme.onSurfaceVariant
+                      isDefault -> MaterialTheme.colorScheme.onSurface
+                      else -> MaterialTheme.colorScheme.onTertiaryContainer
                     },
                   selectedContainerColor = playerSheetSelectionColor(true),
-                  selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                  selectedLabelColor =
+                    if (frostedGlass) {
+                      MaterialTheme.colorScheme.onSurface
+                    } else {
+                      MaterialTheme.colorScheme.onSecondaryContainer
+                    },
                 ),
             )
           }
@@ -249,18 +267,6 @@ fun PlaybackSpeedSheet(
         compact = true,
       )
 
-      // The playback session applies the filter when the preference changes.
-      val skipSilence by audioPreferences.skipSilence.collectAsState()
-      SwitchPreference(
-        value = skipSilence,
-        enabled = skipSilenceEnabled,
-        onValueChange = audioPreferences.skipSilence::set,
-        title = { Text(stringResource(R.string.pref_audio_skip_silence_title)) },
-        summary = { Text(stringResource(R.string.pref_audio_skip_silence_summary)) },
-        titleStyle = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-        summaryStyle = MaterialTheme.typography.bodySmall,
-        compact = true,
-      )
     }
   }
 }

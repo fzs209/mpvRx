@@ -127,14 +127,19 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -185,8 +190,14 @@ import app.gyrolet.mpvrx.ui.browser.dialogs.toPlaylistCandidates
 import app.gyrolet.mpvrx.ui.icons.AnimatedIcon
 import app.gyrolet.mpvrx.ui.icons.Icon
 import app.gyrolet.mpvrx.ui.icons.Icons
+import app.gyrolet.mpvrx.ui.liquidglass.LiquidIconButton
 import app.gyrolet.mpvrx.ui.liquidglass.LocalKyantPlayerBackdrop
+import app.gyrolet.mpvrx.ui.liquidglass.connectedGlassRim
+import app.gyrolet.mpvrx.ui.liquidglass.drawShapeTint
+import app.gyrolet.mpvrx.ui.liquidglass.liquidGlassActive
+import app.gyrolet.mpvrx.ui.liquidglass.liquidGlassEffects
 import app.gyrolet.mpvrx.ui.liquidglass.outsideShadow
+import app.gyrolet.mpvrx.ui.liquidglass.rememberLiquidGlassSettings
 import app.gyrolet.mpvrx.ui.player.AudioQuality
 import app.gyrolet.mpvrx.ui.player.BEST_PART_MIN_DURATION_MS
 import app.gyrolet.mpvrx.ui.player.EmbeddedMotionArtwork
@@ -204,7 +215,6 @@ import app.gyrolet.mpvrx.ui.player.Sheets
 import app.gyrolet.mpvrx.ui.player.controls.components.AbLoopIcon
 import app.gyrolet.mpvrx.ui.player.controls.components.BestPartArtworkBadge
 import app.gyrolet.mpvrx.ui.player.controls.components.FormatBadge
-import app.gyrolet.mpvrx.ui.player.controls.components.HorizontalSeekPlayerUpdate
 import app.gyrolet.mpvrx.ui.player.controls.components.MiniAudioVisualizer
 import app.gyrolet.mpvrx.ui.player.controls.components.SeekbarWithTimers
 import app.gyrolet.mpvrx.ui.player.controls.components.SweepingLyricText
@@ -248,6 +258,12 @@ import app.gyrolet.mpvrx.ui.utils.rememberReorderFeedback
 import app.gyrolet.mpvrx.utils.device.DeviceFormFactor
 import app.gyrolet.mpvrx.utils.media.HttpUtils
 import com.kyant.backdrop.Backdrop
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import com.kyant.backdrop.drawBackdrop
+import com.kyant.backdrop.highlight.Highlight
+import com.kyant.backdrop.shadow.InnerShadow
+import com.kyant.backdrop.shadow.Shadow
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Dispatchers
@@ -1798,6 +1814,8 @@ fun AudioPlayerControls(
   val prevCoverBitmap = rememberAudioAlbumArt(prevItem?.originalUri, prevItem?.artworkUri)
   val swipeNextCoverBitmap by rememberUpdatedState(nextCoverBitmap ?: albumArtBitmap)
   val swipePrevCoverBitmap by rememberUpdatedState(prevCoverBitmap ?: albumArtBitmap)
+  val controlsBackdrop = rememberLayerBackdrop()
+  val liquidGlassEnabled = liquidGlassActive()
   BoxWithConstraints(
     Modifier
       .fillMaxSize()
@@ -1811,110 +1829,122 @@ fun AudioPlayerControls(
         } else {
           Modifier
         },
-      ).then(modifier)
-      .drawBehind { drawRect(immersiveSurface.value) }
-      .drawWithCache {
-        if (ambientModeEnabled &&
-          (animatedAmbientTop != Color.Transparent || animatedAmbientBottom != Color.Transparent)
-        ) {
-          val topColor = animatedAmbientTop
-          val bottomColor = animatedAmbientBottom
-          val radialGradient =
-            Brush.radialGradient(
-              colors = listOf(topColor, bottomColor, Color.Transparent),
-              center = Offset(size.width * 0.5f, size.height * if (showImmersiveArtwork) 0.55f else 0.25f),
-              radius = size.width * 1.3f,
-            )
-          val linearGradient =
-            Brush.verticalGradient(
-              colors =
-                listOf(
-                  topColor.copy(alpha = topColor.alpha * 0.65f),
-                  bottomColor.copy(alpha = bottomColor.alpha * 0.35f),
-                  Color.Transparent,
-                ),
-              startY = if (showImmersiveArtwork) size.height * 0.35f else 0f,
-              endY = size.height * if (showImmersiveArtwork) 1f else 0.80f,
-            )
-          onDrawBehind {
-            drawRect(radialGradient)
-            drawRect(linearGradient)
-          }
-        } else {
-          onDrawBehind {}
-        }
-      },
+      ).then(modifier),
   ) {
     val immersiveViewportWidthPx = constraints.maxWidth.toFloat()
-    if (showImmersiveArtwork) {
-      ImmersiveArtworkBackground(
-        bitmap = activeCoverOverride ?: albumArtBitmap,
-        artworkUrl = currentArtworkUri?.takeUnless { isLocalArtworkSource(currentMediaSource) },
-        motionArtwork = currentAudioPresentation?.motionArtwork?.takeIf { activeCoverOverride == null },
-        localMotionArtworkUri =
-          currentAudioPresentation?.folderMotionArtworkUri?.takeIf {
-            activeCoverOverride == null
-          },
-        remoteMotionQuery = motionQuery?.takeIf { activeCoverOverride == null },
-        isPlaying = isPlaying,
-        landscape = !isPortrait,
-        artworkTopShade = landscapeTopShade,
-        swipeOffset = currentSwipeOffset,
-        previousBitmap = swipePrevCoverBitmap,
-        previousArtworkUrl =
-          prevItem?.artworkUri?.takeIf {
-            it.isNotBlank() && !isLocalArtworkSource(prevItem.originalUri)
-          },
-        nextBitmap = swipeNextCoverBitmap,
-        nextArtworkUrl =
-          nextItem?.artworkUri?.takeIf {
-            it.isNotBlank() && !isLocalArtworkSource(nextItem.originalUri)
-          },
-        hasPrevious = prevItem != null,
-        hasNext = nextItem != null,
-      )
+    Box(
+      Modifier
+        .fillMaxSize()
+        .then(if (liquidGlassEnabled) Modifier.layerBackdrop(controlsBackdrop) else Modifier)
+        .drawBehind { drawRect(immersiveSurface.value) }
+        .drawWithCache {
+          if (ambientModeEnabled &&
+            (animatedAmbientTop != Color.Transparent || animatedAmbientBottom != Color.Transparent)
+          ) {
+            val topColor = animatedAmbientTop
+            val bottomColor = animatedAmbientBottom
+            val radialGradient =
+              Brush.radialGradient(
+                colors = listOf(topColor, bottomColor, Color.Transparent),
+                center = Offset(size.width * 0.5f, size.height * if (showImmersiveArtwork) 0.55f else 0.25f),
+                radius = size.width * 1.3f,
+              )
+            val linearGradient =
+              Brush.verticalGradient(
+                colors =
+                  listOf(
+                    topColor.copy(alpha = topColor.alpha * 0.65f),
+                    bottomColor.copy(alpha = bottomColor.alpha * 0.35f),
+                    Color.Transparent,
+                  ),
+                startY = if (showImmersiveArtwork) size.height * 0.35f else 0f,
+                endY = size.height * if (showImmersiveArtwork) 1f else 0.80f,
+              )
+            onDrawBehind {
+              drawRect(radialGradient)
+              drawRect(linearGradient)
+            }
+          } else {
+            onDrawBehind {}
+          }
+        },
+    ) {
+      if (showImmersiveArtwork) {
+        ImmersiveArtworkBackground(
+          bitmap = activeCoverOverride ?: albumArtBitmap,
+          artworkUrl = currentArtworkUri?.takeUnless { isLocalArtworkSource(currentMediaSource) },
+          motionArtwork = currentAudioPresentation?.motionArtwork?.takeIf { activeCoverOverride == null },
+          localMotionArtworkUri =
+            currentAudioPresentation?.folderMotionArtworkUri?.takeIf {
+              activeCoverOverride == null
+            },
+          remoteMotionQuery = motionQuery?.takeIf { activeCoverOverride == null },
+          isPlaying = isPlaying,
+          landscape = !isPortrait,
+          artworkTopShade = landscapeTopShade,
+          swipeOffset = currentSwipeOffset,
+          previousBitmap = swipePrevCoverBitmap,
+          previousArtworkUrl =
+            prevItem?.artworkUri?.takeIf {
+              it.isNotBlank() && !isLocalArtworkSource(prevItem.originalUri)
+            },
+          nextBitmap = swipeNextCoverBitmap,
+          nextArtworkUrl =
+            nextItem?.artworkUri?.takeIf {
+              it.isNotBlank() && !isLocalArtworkSource(nextItem.originalUri)
+            },
+          hasPrevious = prevItem != null,
+          hasNext = nextItem != null,
+        )
+      }
+      if (isPortrait && showImmersiveArtwork) {
+        val protectedHeight = topInset + 54.dp
+        val vignetteHeight = protectedHeight + 112.dp
+        val fadeStart = protectedHeight / vignetteHeight
+        val vignette =
+          remember(headerShadeColor, fadeStart) {
+            Brush.verticalGradient(
+              0f to headerShadeColor.copy(alpha = 0.78f),
+              fadeStart to headerShadeColor.copy(alpha = 0.68f),
+              (fadeStart + (1f - fadeStart) * 0.5f) to headerShadeColor.copy(alpha = 0.24f),
+              1f to headerShadeColor.copy(alpha = 0f),
+            )
+          }
+        Box(Modifier.fillMaxWidth().height(vignetteHeight).background(vignette))
+      } else if (isPortrait && !showVisualizer && !showInPlaceLyrics) {
+        val headerFadeHeight = topInset + 144.dp
+        Box(
+          Modifier
+            .fillMaxWidth()
+            .height(headerFadeHeight)
+            .artworkHeaderVignette(immersiveSurfaceColor, headerFadeHeight),
+        )
+      }
     }
-    if (isPortrait && showImmersiveArtwork) {
-      val protectedHeight = topInset + 54.dp
-      val vignetteHeight = protectedHeight + 112.dp
-      val fadeStart = protectedHeight / vignetteHeight
-      val vignette =
-        remember(headerShadeColor, fadeStart) {
-          Brush.verticalGradient(
-            0f to headerShadeColor.copy(alpha = 0.78f),
-            fadeStart to headerShadeColor.copy(alpha = 0.68f),
-            (fadeStart + (1f - fadeStart) * 0.5f) to headerShadeColor.copy(alpha = 0.24f),
-            1f to headerShadeColor.copy(alpha = 0f),
-          )
-        }
-      Box(Modifier.fillMaxWidth().height(vignetteHeight).background(vignette))
-    } else if (isPortrait && !showVisualizer && !showInPlaceLyrics) {
-      val headerFadeHeight = topInset + 144.dp
-      Box(
-        Modifier
-          .fillMaxWidth()
-          .height(headerFadeHeight)
-          .artworkHeaderVignette(immersiveSurfaceColor, headerFadeHeight),
-      )
+    val sheetCollapseModifier: @Composable (Boolean) -> Modifier = { enabled ->
+      if (inAppSheet != null) {
+        // The live sheet moves with the finger, so it tracks the drag itself in window space.
+        Modifier.inAppMusicSheetDrag(
+          state = inAppSheet,
+          collapsing = true,
+          enabled = enabled,
+        )
+      } else {
+        Modifier.swipeDownToMiniPlayer(
+          mediaId = currentItem?.stableId,
+          enabled = enabled,
+          onMinimize = viewModel::minimizeToMiniPlayer,
+        )
+      }
     }
-    BoxWithConstraints(
+    CompositionLocalProvider(
+      LocalKyantPlayerBackdrop provides controlsBackdrop.takeIf { liquidGlassEnabled },
+    ) {
+      BoxWithConstraints(
       modifier =
         Modifier
           .then(
-            if (inAppSheet != null) {
-              // The live sheet moves with the finger, so it tracks the drag itself in window space.
-              Modifier.inAppMusicSheetDrag(
-                state = inAppSheet,
-                collapsing = true,
-                enabled = !isSheetOpen && !showInPlaceLyrics && !isLyricsFullscreen,
-              )
-            } else {
-              Modifier.swipeDownToMiniPlayer(
-                mediaId = currentItem?.stableId,
-                enabled = !isSheetOpen && !showInPlaceLyrics && !isLyricsFullscreen,
-                onMinimize = viewModel::minimizeToMiniPlayer,
-              )
-            },
+            sheetCollapseModifier(!isSheetOpen && !showInPlaceLyrics && !isLyricsFullscreen),
           ).fillMaxSize()
           .windowInsetsPadding(
             if (!isPortrait && !useDualPane) {
@@ -1963,44 +1993,62 @@ fun AudioPlayerControls(
           (abLoopA == null || abLoopB == null)
       val headerBar = @Composable {
         Box(modifier = Modifier.fillMaxWidth()) {
-          ReactiveIconButton(
-            onClick = {
-              if (isLyricsFullscreen) {
-                isLyricsFullscreen = false
-              } else if (showInPlaceLyrics) {
-                showInPlaceLyrics = false
+          val headerNavIcon =
+            if (showInPlaceLyrics || isLyricsFullscreen) {
+              Icons.RoundedFilled.ArrowBack
+            } else {
+              Icons.RoundedFilled.ExpandMore
+            }
+          val headerNavLabel =
+            stringResource(
+              if (showInPlaceLyrics || isLyricsFullscreen) {
+                R.string.back
               } else {
-                onBackPress()
-              }
-            },
-            modifier = Modifier.align(Alignment.CenterStart).size(audioHeaderSize),
-          ) {
-            Icon(
-              imageVector =
-                if (showInPlaceLyrics ||
-                  isLyricsFullscreen
-                ) {
-                  Icons.RoundedFilled.ArrowBack
-                } else {
-                  Icons.RoundedFilled.ExpandMore
-                },
-              contentDescription =
-                stringResource(
-                  if (showInPlaceLyrics ||
-                    isLyricsFullscreen
-                  ) {
-                    R.string.back
-                  } else {
-                    R.string.ui_close
-                  },
-                ),
-              tint = if (showImmersiveArtwork) immersiveHeaderContentColor else MaterialTheme.colorScheme.onSurface,
-              modifier = Modifier.size(if (showInPlaceLyrics || isLyricsFullscreen) 28.dp else 32.dp),
+                R.string.ui_close
+              },
             )
+          val headerNavClick = {
+            if (isLyricsFullscreen) {
+              isLyricsFullscreen = false
+            } else if (showInPlaceLyrics) {
+              showInPlaceLyrics = false
+            } else {
+              onBackPress()
+            }
+          }
+          val headerTint =
+            if (showImmersiveArtwork || edgeToEdgeVisualizer) {
+              immersiveHeaderContentColor
+            } else {
+              MaterialTheme.colorScheme.onSurface
+            }
+          if (liquidGlassEnabled) {
+            LiquidIconButton(
+              icon = headerNavIcon,
+              onClick = headerNavClick,
+              title = headerNavLabel,
+              tint = headerTint,
+              surfaceColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.34f),
+              size = audioHeaderSize,
+              iconSize = if (showInPlaceLyrics || isLyricsFullscreen) 26.dp else 30.dp,
+              modifier = Modifier.align(Alignment.CenterStart),
+            )
+          } else {
+            ReactiveIconButton(
+              onClick = headerNavClick,
+              modifier = Modifier.align(Alignment.CenterStart).size(audioHeaderSize),
+            ) {
+              Icon(
+                imageVector = headerNavIcon,
+                contentDescription = headerNavLabel,
+                tint = headerTint,
+                modifier = Modifier.size(if (showInPlaceLyrics || isLyricsFullscreen) 28.dp else 32.dp),
+              )
+            }
           }
 
           val headerTextColor =
-            if (showImmersiveArtwork) {
+            if (showImmersiveArtwork || edgeToEdgeVisualizer) {
               immersiveHeaderContentColor.copy(alpha = 0.92f)
             } else {
               MaterialTheme.colorScheme.onSurfaceVariant
@@ -2017,7 +2065,7 @@ fun AudioPlayerControls(
                 logoHeight = 14.dp,
                 foreground = headerTextColor,
                 darkBackground =
-                  if (showImmersiveArtwork) {
+                  if (showImmersiveArtwork || edgeToEdgeVisualizer) {
                     immersiveHeaderContentColor.luminance() >= 0.45f
                   } else {
                     MaterialTheme.colorScheme.surface.luminance() < 0.45f
@@ -2058,18 +2106,31 @@ fun AudioPlayerControls(
             modifier = Modifier.align(Alignment.CenterEnd),
             verticalAlignment = Alignment.CenterVertically,
           ) {
-            ReactiveIconButton(
-              onClick = { onOpenSheet(Sheets.MediaInfo) },
-              onLongClick = if (isShortLandscape) null else ({ onOpenSheet(Sheets.AudioProperties) }),
-              onLongClickLabel = stringResource(R.string.audio_information_title),
-              modifier = Modifier.size(audioHeaderSize),
-            ) {
-              Icon(
-                imageVector = Icons.RoundedFilled.Info,
-                contentDescription = stringResource(R.string.ui_media_info),
-                tint = if (showImmersiveArtwork) immersiveHeaderContentColor else MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.size(28.dp),
+            if (liquidGlassEnabled) {
+              LiquidIconButton(
+                icon = Icons.RoundedFilled.Info,
+                onClick = { onOpenSheet(Sheets.MediaInfo) },
+                onLongClick = { if (!isShortLandscape) onOpenSheet(Sheets.AudioProperties) },
+                title = stringResource(R.string.ui_media_info),
+                tint = headerTint,
+                surfaceColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.34f),
+                size = audioHeaderSize,
+                iconSize = 24.dp,
               )
+            } else {
+              ReactiveIconButton(
+                onClick = { onOpenSheet(Sheets.MediaInfo) },
+                onLongClick = if (isShortLandscape) null else ({ onOpenSheet(Sheets.AudioProperties) }),
+                onLongClickLabel = stringResource(R.string.audio_information_title),
+                modifier = Modifier.size(audioHeaderSize),
+              ) {
+                Icon(
+                  imageVector = Icons.RoundedFilled.Info,
+                  contentDescription = stringResource(R.string.ui_media_info),
+                  tint = headerTint,
+                  modifier = Modifier.size(28.dp),
+                )
+              }
             }
           }
         }
@@ -2242,8 +2303,10 @@ fun AudioPlayerControls(
                           return@pointerInput
                         }
                         val velocityTracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
-                        val flingVelocityThreshold = 600f
-                        detectHorizontalDragGestures(
+                        val flingVelocityThreshold = 1000f
+                        // Axis-locked: a mostly vertical drag (swipe down to minimise) must not
+                        // be read as a track change just because it leans a little sideways.
+                        detectAxisLockedHorizontalDragGestures(
                           onDragStart = {
                             velocityTracker.resetTracking()
                             dragOffsetX.floatValue = animatableOffsetX.value
@@ -2253,7 +2316,7 @@ fun AudioPlayerControls(
                           },
                           onDragEnd = {
                             val threshold =
-                              (if (showImmersiveArtwork && !isPortrait) containerWidthPx else swipeWidth) * 0.25f
+                              (if (showImmersiveArtwork && !isPortrait) containerWidthPx else swipeWidth) * 0.3f
                             val dragVal = currentSwipeOffset()
                             val velocityX = velocityTracker.calculateVelocity().x
                             // +1 next, -1 previous, 0 back to rest.
@@ -2484,10 +2547,44 @@ fun AudioPlayerControls(
 
                   // 3. Current Cover Art Card
                   val currentOffset = currentSwipeOffset
+                  val artworkMorphModifier =
+                    if (inAppSheet != null) {
+                      Modifier
+                        .onGloballyPositioned { coords ->
+                          if (inAppSheet.expansion >= 0.99f) {
+                            inAppSheet.fullArtworkBounds = coords.boundsInRoot()
+                          }
+                        }.graphicsLayer {
+                          val fraction = inAppSheet.expansion
+                          val fullArt = inAppSheet.fullArtworkBounds
+                          val miniArt = inAppSheet.miniArtworkBounds
+                          if (fraction < 1f && !fullArt.isEmpty && !miniArt.isEmpty && fullArt.width > 0f) {
+                            val targetScale = (miniArt.width / fullArt.width).coerceIn(0.08f, 1f)
+                            val s = androidx.compose.ui.util.lerp(targetScale, 1f, fraction)
+                            scaleX = s
+                            scaleY = s
+                            translationX =
+                              androidx.compose.ui.util.lerp(
+                                miniArt.center.x - fullArt.center.x,
+                                0f,
+                                fraction,
+                              ) * (1f - fraction)
+                            translationY =
+                              androidx.compose.ui.util.lerp(
+                                miniArt.center.y - fullArt.center.y,
+                                0f,
+                                fraction,
+                              ) * (1f - fraction) * 0.25f
+                          }
+                        }
+                    } else {
+                      Modifier
+                    }
                   Box(
                     modifier =
                       Modifier
                         .then(coverSize(activeCoverOverride ?: albumArtBitmap))
+                        .then(artworkMorphModifier)
                         .artworkParallaxFrame(currentOffset, stride, reducedMotion, scaleDown = true)
                         .clip(coverShape),
                   ) {
@@ -2527,12 +2624,6 @@ fun AudioPlayerControls(
                         )
                       }
                     }
-                  }
-                  swipeSeekStart?.let { start ->
-                    HorizontalSeekPlayerUpdate(startPosition = start, position = viewModel.precisePosition)
-                  }
-                  tapSeekStart?.let { start ->
-                    HorizontalSeekPlayerUpdate(startPosition = start, position = viewModel.precisePosition)
                   }
                 }
               }
@@ -2657,7 +2748,7 @@ fun AudioPlayerControls(
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
               )
 
-              // 4. Playback Speed (left of A-B Loop)
+              // 4. Playback Speed (left of A-B Loop) — clean icon+text, no glass pill
               Surface(
                 shape = CircleShape,
                 color = Color.Transparent,
@@ -2712,41 +2803,47 @@ fun AudioPlayerControls(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                   ) {
+                    val loopAColor =
+                      when {
+                        abLoopA != null && liquidGlassEnabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)
+                        liquidGlassEnabled -> Color.Transparent
+                        abLoopA != null -> MaterialTheme.colorScheme.primaryContainer
+                        else -> MaterialTheme.colorScheme.surfaceVariant
+                      }
                     Surface(
                       shape = CircleShape,
-                      color =
-                        if (abLoopA !=
-                          null
-                        ) {
-                          MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                          MaterialTheme.colorScheme.surfaceVariant
-                        },
-                      modifier = Modifier.height(30.dp).clip(CircleShape).clickable(onClick = { viewModel.setLoopA() }),
+                      color = loopAColor,
+                      modifier =
+                        Modifier
+                          .height(30.dp)
+                          .clip(CircleShape)
+                          .clickable(onClick = { viewModel.setLoopA() }),
                     ) {
                       Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp)) {
                         Text(
                           text = if (abLoopA != null) formatSec(abLoopA.toLong()) else "A",
                           style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                           color =
-                            if (abLoopA !=
-                              null
-                            ) {
-                              MaterialTheme.colorScheme.onPrimaryContainer
-                            } else {
-                              MaterialTheme.colorScheme.onSurfaceVariant
+                            when {
+                              liquidGlassEnabled && abLoopA != null -> MaterialTheme.colorScheme.onSurface
+                              liquidGlassEnabled -> MaterialTheme.colorScheme.onSurfaceVariant
+                              abLoopA != null -> MaterialTheme.colorScheme.onPrimaryContainer
+                              else -> MaterialTheme.colorScheme.onSurfaceVariant
                             },
                         )
                       }
                     }
                     Surface(
                       shape = CircleShape,
-                      color = MaterialTheme.colorScheme.surfaceVariant,
+                      color = if (liquidGlassEnabled) Color.Transparent else MaterialTheme.colorScheme.surfaceVariant,
                       modifier =
-                        Modifier.size(30.dp).clip(CircleShape).clickable(onClick = {
-                          viewModel.clearABLoop()
-                          viewModel.toggleABLoopExpanded()
-                        }),
+                        Modifier
+                          .size(30.dp)
+                          .clip(CircleShape)
+                          .clickable(onClick = {
+                            viewModel.clearABLoop()
+                            viewModel.toggleABLoopExpanded()
+                          }),
                     ) {
                       Box(contentAlignment = Alignment.Center) {
                         Icon(
@@ -2757,49 +2854,61 @@ fun AudioPlayerControls(
                         )
                       }
                     }
+                    val loopBColor =
+                      when {
+                        abLoopB != null && liquidGlassEnabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)
+                        liquidGlassEnabled -> Color.Transparent
+                        abLoopB != null -> MaterialTheme.colorScheme.primaryContainer
+                        else -> MaterialTheme.colorScheme.surfaceVariant
+                      }
                     Surface(
                       shape = CircleShape,
-                      color =
-                        if (abLoopB !=
-                          null
-                        ) {
-                          MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                          MaterialTheme.colorScheme.surfaceVariant
-                        },
-                      modifier = Modifier.height(30.dp).clip(CircleShape).clickable(onClick = { viewModel.setLoopB() }),
+                      color = loopBColor,
+                      modifier =
+                        Modifier
+                          .height(30.dp)
+                          .clip(CircleShape)
+                          .clickable(onClick = { viewModel.setLoopB() }),
                     ) {
                       Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp)) {
                         Text(
                           text = if (abLoopB != null) formatSec(abLoopB.toLong()) else "B",
                           style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                           color =
-                            if (abLoopB !=
-                              null
-                            ) {
-                              MaterialTheme.colorScheme.onPrimaryContainer
-                            } else {
-                              MaterialTheme.colorScheme.onSurfaceVariant
+                            when {
+                              liquidGlassEnabled && abLoopB != null -> MaterialTheme.colorScheme.onSurface
+                              liquidGlassEnabled -> MaterialTheme.colorScheme.onSurfaceVariant
+                              abLoopB != null -> MaterialTheme.colorScheme.onPrimaryContainer
+                              else -> MaterialTheme.colorScheme.onSurfaceVariant
                             },
                         )
                       }
                     }
                   }
                 } else {
+                  val abPillColor =
+                    when {
+                      liquidGlassEnabled && (abLoopA != null || abLoopB != null) ->
+                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+                      liquidGlassEnabled -> Color.Transparent
+                      abLoopA != null || abLoopB != null -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.48f)
+                      else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.34f)
+                    }
                   Surface(
                     shape = CircleShape,
-                    color = Color.Transparent,
-                    modifier = Modifier.clip(CircleShape).clickable(onClick = viewModel::toggleABLoopExpanded),
+                    color = abPillColor,
+                    modifier =
+                      Modifier
+                        .clip(CircleShape)
+                        .clickable(onClick = viewModel::toggleABLoopExpanded),
                   ) {
                     AbLoopIcon(
                       modifier = Modifier.size(30.dp),
                       tint =
-                        if (abLoopA != null ||
-                          abLoopB != null
-                        ) {
-                          MaterialTheme.colorScheme.primary
-                        } else {
-                          MaterialTheme.colorScheme.onSurfaceVariant
+                        when {
+                          liquidGlassEnabled && (abLoopA != null || abLoopB != null) -> MaterialTheme.colorScheme.onSurface
+                          abLoopA != null || abLoopB != null -> MaterialTheme.colorScheme.primary
+                          else -> MaterialTheme.colorScheme.onSurfaceVariant
                         },
                       isASet = abLoopA != null,
                       isBSet = abLoopB != null,
@@ -2851,7 +2960,7 @@ fun AudioPlayerControls(
                         R.string.notification_add_to_favorites
                       },
                     ),
-                  tint = if (isCurrentTrackFavorite) Color.White else MaterialTheme.colorScheme.onSurface,
+                  tint = if (isCurrentTrackFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                   modifier = Modifier.size(28.dp),
                   reduceMotion = AppMotion.playerReducedMotion(),
                 )
@@ -3063,7 +3172,13 @@ fun AudioPlayerControls(
                   contentAlignment = Alignment.CenterStart,
                   modifier = Modifier.fillMaxWidth(),
                 ) { (line, nextLineTime, text) ->
-                  val words = if (line != null && text == line.line.trim()) line.words else null
+                  val estimatedWordAnimation by audioPreferences.lyricsEstimatedWordAnimation.collectAsState()
+                  val words =
+                    if (line != null && text == line.line.trim()) {
+                      line.words?.takeIf { list -> list.any { !it.estimated } || estimatedWordAnimation }
+                    } else {
+                      null
+                    }
                   val scrollState = rememberScrollState()
                   val lyricLayout = remember(line, text) { mutableStateOf<TextLayoutResult?>(null) }
                   val isRtl = text.hasRtlDirection()
@@ -3262,9 +3377,9 @@ fun AudioPlayerControls(
           SeekbarWithTimers(
             isLive = isLiveMedia,
             position = timelinePosition,
-            committedPosition = timelinePosition,
             duration = timelineDuration.coerceAtLeast(1f),
             remaining = effectiveRemaining,
+            speed = playbackSpeed ?: 1f,
             onValueChange = { value -> if (!isAudiobook) viewModel.scrubTo(value) },
             onValueChangeFinished = viewModel::seekAudioTo,
             timersInverted = Pair(false, invertDuration),
@@ -3285,67 +3400,56 @@ fun AudioPlayerControls(
             centerContent = {
               Box(Modifier.height(28.dp).widthIn(max = 200.dp), contentAlignment = Alignment.Center) {
                 audioFormatInfo?.let { format ->
+                  val chipShape = RoundedCornerShape(8.dp)
                   val pillBg = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f)
-                  val pillFg = MaterialTheme.colorScheme.onSecondaryContainer
-                  val codecBadge = format.codecBadge
+                  val pillFg =
+                    if (liquidGlassEnabled) {
+                      MaterialTheme.colorScheme.onSurface
+                    } else {
+                      MaterialTheme.colorScheme.onSecondaryContainer
+                    }
                   Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = pillBg,
+                    shape = chipShape,
+                    color = if (liquidGlassEnabled) Color.Transparent else pillBg,
                     modifier =
-                      Modifier.combinedClickable(
-                        onClick = { onOpenSheet(Sheets.AudioProperties) },
-                        onClickLabel = stringResource(R.string.audio_information_title),
-                        onLongClick = { showAudioFormatDetails = !showAudioFormatDetails },
-                        onLongClickLabel = stringResource(R.string.audio_info_toggle_chip_details),
+                      Modifier
+                        .then(
+                          if (liquidGlassEnabled) {
+                            Modifier.audioLiquidGlassSurface(
+                              shape = chipShape,
+                              tintColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.34f),
+                              shadowElevation = 4.dp,
+                            )
+                          } else {
+                            Modifier
+                          },
+                        ).combinedClickable(
+                        // Tap flips the chip between the plain codec text and the full details;
+                        // the audio information panel is the long press.
+                        onClick = { showAudioFormatDetails = !showAudioFormatDetails },
+                        onClickLabel = stringResource(R.string.audio_info_toggle_chip_details),
+                        onLongClick = { onOpenSheet(Sheets.AudioProperties) },
+                        onLongClickLabel = stringResource(R.string.audio_information_title),
                       ),
                   ) {
-                    if (!showAudioFormatDetails && codecBadge.asset != null) {
-                      Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                      ) {
-                        FormatBadge(
-                          badge = codecBadge,
-                          logoHeight = 14.dp,
-                          foreground = pillFg,
-                          darkBackground = MaterialTheme.colorScheme.secondaryContainer.luminance() < 0.45f,
-                        )
-                        if (format.quality != AudioQuality.Unknown) {
-                          Text(
-                            text = "· $qualityLabel",
-                            style =
-                              MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 10.sp,
-                                letterSpacing = 0.8.sp,
-                              ),
-                            color = pillFg,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                          )
-                        }
-                      }
-                    } else {
-                      Text(
-                        text =
-                          when {
-                            showAudioFormatDetails -> format.details(qualityLabel)
-                            format.quality == AudioQuality.Unknown -> format.codecLabel
-                            else -> "${format.codecLabel} · $qualityLabel"
-                          },
-                        style =
-                          MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 10.sp,
-                            letterSpacing = 0.8.sp,
-                          ),
-                        color = pillFg,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                      )
-                    }
+                    Text(
+                      text =
+                        when {
+                          showAudioFormatDetails -> format.details(qualityLabel)
+                          format.quality == AudioQuality.Unknown -> format.codecLabel
+                          else -> "${format.codecLabel} · $qualityLabel"
+                        },
+                      style =
+                        MaterialTheme.typography.labelSmall.copy(
+                          fontWeight = FontWeight.Bold,
+                          fontSize = 10.sp,
+                          letterSpacing = 0.8.sp,
+                        ),
+                      color = pillFg,
+                      modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
                   }
                 }
               }
@@ -3460,7 +3564,7 @@ fun AudioPlayerControls(
         ) {
           ExpressiveTransportSideButton(
             onClick = {
-              if (isAudiobook) viewModel.stepPlaybackChapter(-1) else viewModel.playPreviousTrack()
+              viewModel.handleMediaPrevious(isAudiobook)
               actionHaptics.confirm()
             },
             enabled = prevEnabled,
@@ -3474,7 +3578,7 @@ fun AudioPlayerControls(
               imageVector = Icons.RoundedFilled.SkipPrevious,
               contentDescription = if (isAudiobook) stringResource(R.string.audiobook_previous_chapter) else null,
               tint =
-                MaterialTheme.colorScheme.onSecondaryContainer.copy(
+                (if (liquidGlassEnabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSecondaryContainer).copy(
                   alpha = if (prevEnabled) 1f else 0.38f,
                 ),
               modifier = Modifier.size(sideIconSize),
@@ -3493,7 +3597,7 @@ fun AudioPlayerControls(
             interactionSource = playInteractionSource,
             pressedScale = if (isAudiobook) 0.94f else 0.98f,
             onClick = {
-              viewModel.pauseUnpause()
+              viewModel.handleMediaPlayPause()
               actionHaptics.confirm()
             },
             modifier =
@@ -3504,7 +3608,7 @@ fun AudioPlayerControls(
             AnimatedIcon(
               imageVector = if (isPlaying) Icons.RoundedFilled.Pause else Icons.RoundedFilled.PlayArrow,
               contentDescription = stringResource(if (isPlaying) R.string.audiobook_pause else R.string.ui_play),
-              tint = MaterialTheme.colorScheme.onPrimary,
+              tint = if (liquidGlassEnabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onPrimary,
               modifier = Modifier.size(if (isPortrait || useDualPane) 34.dp else 28.dp),
               reduceMotion = AppMotion.playerReducedMotion(),
             )
@@ -3517,7 +3621,7 @@ fun AudioPlayerControls(
           }
           ExpressiveTransportSideButton(
             onClick = {
-              if (isAudiobook) viewModel.stepPlaybackChapter(1) else viewModel.playNextTrack()
+              viewModel.handleMediaNext(isAudiobook)
               actionHaptics.confirm()
             },
             enabled = nextEnabled,
@@ -3531,7 +3635,7 @@ fun AudioPlayerControls(
               imageVector = Icons.RoundedFilled.SkipNext,
               contentDescription = if (isAudiobook) stringResource(R.string.audiobook_next_chapter) else null,
               tint =
-                MaterialTheme.colorScheme.onSecondaryContainer.copy(
+                (if (liquidGlassEnabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSecondaryContainer).copy(
                   alpha = if (nextEnabled) 1f else 0.38f,
                 ),
               modifier = Modifier.size(sideIconSize),
@@ -3544,6 +3648,8 @@ fun AudioPlayerControls(
         val timer by app.gyrolet.mpvrx.ui.player.AudiobookPlayback.timer
           .collectAsStateWithLifecycle()
         val equalizerEnabled by audioPreferences.equalizerEnabled.collectAsState()
+        val musicSleepTimerRemaining by PlaybackSession.sleepTimerRemaining.collectAsStateWithLifecycle()
+        val sleepTimerActive = musicSleepTimerRemaining > 0 || (isAudiobook && timer != null)
         val showPlaylistButton = !useDualPane
         val isQueueActive = showPlaylistButton && sheetShown == Sheets.Playlist
         val barHeight =
@@ -3586,6 +3692,7 @@ fun AudioPlayerControls(
                 tint =
                   when {
                     audioFiltersConfigOwned -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                    liquidGlassEnabled -> MaterialTheme.colorScheme.onSurface
                     equalizerEnabled -> MaterialTheme.colorScheme.onPrimaryContainer
                     else -> MaterialTheme.colorScheme.onSecondaryContainer
                   },
@@ -3676,22 +3783,40 @@ fun AudioPlayerControls(
                   )
                 }
               }
+              val isLyricsFlipBack = showInPlaceLyrics && !useDualPane
               ExpressiveConnectedBarButton(
                 index = 2,
                 itemCount = centerCount,
                 height = barHeight,
-                selected = showVisualizer,
+                selected = showVisualizer && !isLyricsFlipBack,
                 onClick = {
-                  if (viewModel.toggleAudioVisualizer()) actionHaptics.selection(!showVisualizer)
+                  if (isLyricsFlipBack) {
+                    showInPlaceLyrics = false
+                    actionHaptics.selection(true)
+                  } else if (viewModel.toggleAudioVisualizer()) {
+                    actionHaptics.selection(!showVisualizer)
+                  }
                 },
                 onLongClick = { onOpenSheet(Sheets.VisualizerStyle) },
                 onLongClickLabel = stringResource(R.string.pref_audio_visualizer_style_title),
               ) { tint ->
                 AnimatedIcon(
-                  imageVector = if (showVisualizer) Icons.RoundedFilled.AutoAwesome else Icons.RoundedFilled.Audiotrack,
+                  imageVector =
+                    when {
+                      isLyricsFlipBack && showVisualizer -> Icons.RoundedFilled.Flip
+                      isLyricsFlipBack -> Icons.RoundedFilled.Image
+                      showVisualizer -> Icons.RoundedFilled.AutoAwesome
+                      else -> Icons.RoundedFilled.Audiotrack
+                    },
                   contentDescription =
                     stringResource(
-                      if (showVisualizer) R.string.audio_footer_show_artwork else R.string.audio_footer_show_visualizer,
+                      if (isLyricsFlipBack) {
+                        if (showVisualizer) R.string.audio_footer_show_visualizer else R.string.audio_footer_show_artwork
+                      } else if (showVisualizer) {
+                        R.string.audio_footer_show_artwork
+                      } else {
+                        R.string.audio_footer_show_visualizer
+                      },
                     ),
                   tint = tint,
                   modifier = Modifier.size(iconSize),
@@ -3721,7 +3846,9 @@ fun AudioPlayerControls(
               ExpressiveTransportSideButton(
                 size = barHeight,
                 modifier = Modifier.width(endWidth),
-                active = isQueueActive,
+                // Same active fill/corner as the equalizer button: queue open, or a sleep
+                // timer running, so the timer state stays visible from the main screen.
+                active = isQueueActive || sleepTimerActive,
                 onClick = {
                   onOpenSheet(Sheets.Playlist)
                   actionHaptics.confirm()
@@ -3734,10 +3861,10 @@ fun AudioPlayerControls(
                       if (isAudiobook) R.string.audiobook_chapters else R.string.player_up_next_title,
                     ),
                   tint =
-                    if (isQueueActive) {
-                      MaterialTheme.colorScheme.onPrimaryContainer
-                    } else {
-                      MaterialTheme.colorScheme.onSecondaryContainer
+                    when {
+                      liquidGlassEnabled -> MaterialTheme.colorScheme.onSurface
+                      isQueueActive || sleepTimerActive -> MaterialTheme.colorScheme.onPrimaryContainer
+                      else -> MaterialTheme.colorScheme.onSecondaryContainer
                     },
                   modifier = Modifier.size(endIconSize),
                 )
@@ -3901,7 +4028,17 @@ fun AudioPlayerControls(
                   androidx.compose.animation.shrinkVertically(animationSpec = tween(300)),
             ) {
               Column(
-                modifier = Modifier.fillMaxWidth().then(headerContentPadding),
+                modifier =
+                  Modifier
+                    .fillMaxWidth()
+                    .then(headerContentPadding)
+                    .then(
+                      if (showInPlaceLyrics) {
+                        sheetCollapseModifier(!isSheetOpen && !isLyricsFullscreen)
+                      } else {
+                        Modifier
+                      },
+                    ),
                 horizontalAlignment = Alignment.CenterHorizontally,
               ) {
                 headerBar()
@@ -3922,7 +4059,16 @@ fun AudioPlayerControls(
                 androidx.compose.animation.shrinkVertically(animationSpec = tween(300)),
           ) {
             Column(
-              modifier = Modifier.padding(horizontal = controlsSidePadding),
+              modifier =
+                Modifier
+                  .padding(horizontal = controlsSidePadding)
+                  .then(
+                    if (showInPlaceLyrics) {
+                      sheetCollapseModifier(!isSheetOpen && !isLyricsFullscreen)
+                    } else {
+                      Modifier
+                    },
+                  ),
               horizontalAlignment = Alignment.CenterHorizontally,
             ) {
               Spacer(modifier = Modifier.height(4.dp))
@@ -4044,6 +4190,7 @@ fun AudioPlayerControls(
           }
         }
       }
+    }
     }
   }
 
@@ -4388,11 +4535,17 @@ private fun UpNextPlaylistContent(
           modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
         )
       }
+      val sleepTimerRemaining by PlaybackSession.sleepTimerRemaining.collectAsStateWithLifecycle()
       IconButton(onClick = onOpenSleepTimer) {
         Icon(
           imageVector = Icons.RoundedFilled.MoonStars,
           contentDescription = stringResource(R.string.timer_title),
-          tint = MaterialTheme.colorScheme.onSurface,
+          tint =
+            if (sleepTimerRemaining > 0) {
+              MaterialTheme.colorScheme.primary
+            } else {
+              MaterialTheme.colorScheme.onSurface
+            },
           modifier = Modifier.size(22.dp),
         )
       }
@@ -4711,6 +4864,57 @@ private fun ReactiveIconButton(
 }
 
 @Composable
+private fun Modifier.audioLiquidGlassSurface(
+  shape: Shape,
+  tintColor: Color,
+  shadowElevation: Dp = 8.dp,
+  glowStrength: Float = 1f,
+  shapeProvider: (() -> Shape)? = null,
+): Modifier {
+  val backdrop = LocalKyantPlayerBackdrop.current ?: return this
+  val glassSettings = rememberLiquidGlassSettings()
+  val reducedMotion = AppMotion.playerReducedMotion()
+  val highlightAlpha = (if (reducedMotion) 0.28f else 0.52f) * glowStrength
+  val currentShape = shapeProvider ?: { shape }
+  return drawBackdrop(
+    backdrop = backdrop,
+    shape = currentShape,
+    effects = {
+      liquidGlassEffects(
+        glassSettings,
+        blurRadius = 10.dp.toPx(),
+        refractionHeight = 16.dp.toPx(),
+        refractionAmount = 22.dp.toPx(),
+        vibrant = true,
+        refractionEnabled = !reducedMotion,
+      )
+    },
+    highlight = {
+      glassSettings.highlight(Highlight.Ambient.copy(alpha = highlightAlpha))
+    },
+    shadow = {
+      Shadow(
+        radius = shadowElevation,
+        color = Color.Black.copy(alpha = 0.16f * glowStrength),
+      )
+    },
+    innerShadow = {
+      InnerShadow(
+        radius = 2.dp,
+        color = Color.White.copy(alpha = 0.14f * glowStrength),
+      )
+    },
+    onDrawSurface = {
+      drawShapeTint(currentShape(), glassSettings.surfaceColor(tintColor))
+    },
+  ).connectedGlassRim(
+    shape = shape,
+    joinedAtTop = false,
+    strength = glowStrength * glassSettings.highlightStrength.coerceAtMost(1f),
+  )
+}
+
+@Composable
 private fun ExpressiveTransportSideButton(
   onClick: () -> Unit,
   size: Dp,
@@ -4735,14 +4939,24 @@ private fun ExpressiveTransportSideButton(
     animationSpec = cornerSpec,
     label = "transportSideCorner",
   )
+  val useGlass = liquidGlassActive() && LocalKyantPlayerBackdrop.current != null
   val containerColor by animateColorAsState(
     targetValue =
-      when {
-        // A disabled button dims as a whole, not just its icon.
-        !enabled -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.38f)
-        active -> MaterialTheme.colorScheme.primaryContainer
-        pressed -> MaterialTheme.colorScheme.secondaryContainer
-        else -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f)
+      if (useGlass) {
+        when {
+          !enabled -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.20f)
+          active -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.50f)
+          pressed -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.42f)
+          else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.34f)
+        }
+      } else {
+        when {
+          // A disabled button dims as a whole, not just its icon.
+          !enabled -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.38f)
+          active -> MaterialTheme.colorScheme.primaryContainer
+          pressed -> MaterialTheme.colorScheme.secondaryContainer
+          else -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f)
+        }
       },
     animationSpec =
       if (reducedMotion) {
@@ -4758,14 +4972,25 @@ private fun ExpressiveTransportSideButton(
   Surface(
     onClick = onClick,
     shape = shape,
-    color = containerColor,
+    color = if (useGlass) Color.Transparent else containerColor,
     enabled = enabled,
     interactionSource = interactionSource,
     modifier =
       modifier
         .then(if (width != null) Modifier.size(width = width, height = size) else Modifier.height(size))
         .tvFocusHighlight(shape, enabled = enabled, focusedScale = 1.08f)
-        .appPressFeedback(interactionSource, enabled, pressedScale = pressedScale, reduceMotion = reducedMotion),
+        .appPressFeedback(interactionSource, enabled, pressedScale = pressedScale, reduceMotion = reducedMotion)
+        .then(
+          if (useGlass) {
+            Modifier.audioLiquidGlassSurface(
+              shape = shape,
+              tintColor = containerColor,
+              glowStrength = if (enabled) 1f else 0.45f,
+            )
+          } else {
+            Modifier
+          },
+        ),
   ) {
     Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
       content()
@@ -4792,29 +5017,48 @@ private fun ExpressivePlayPauseButton(
     } else {
       spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium)
     }
-  val cornerRadius by animateDpAsState(
-    targetValue =
-      when {
-        pressed -> 14.dp
-        isPlaying -> if (compact) 18.dp else 22.dp
-        else -> height / 2
-      },
-    animationSpec = cornerSpec,
-    label = "playPauseCorner",
-  )
+  val cornerRadiusState =
+    animateDpAsState(
+      targetValue =
+        when {
+          pressed -> 14.dp
+          isPlaying -> if (compact) 18.dp else 22.dp
+          else -> height / 2
+        },
+      animationSpec = cornerSpec,
+      label = "playPauseCorner",
+    )
+  val cornerRadius = cornerRadiusState.value
   val shape = RoundedCornerShape(cornerRadius)
+  val shapeProvider = remember(cornerRadiusState) { { RoundedCornerShape(cornerRadiusState.value) } }
+  val useGlass = liquidGlassActive() && LocalKyantPlayerBackdrop.current != null
+  val useGlassRim = liquidGlassActive()
 
   Surface(
     onClick = onClick,
     shape = shape,
-    color = MaterialTheme.colorScheme.primary,
-    shadowElevation = 6.dp,
+    color = if (useGlass) Color.Transparent else MaterialTheme.colorScheme.primary,
+    shadowElevation = if (useGlass) 0.dp else 6.dp,
     interactionSource = interactionSource,
     modifier =
       modifier
         .height(height)
         .tvFocusHighlight(shape, enabled = true, focusedScale = 1.05f)
-        .appPressFeedback(interactionSource, enabled = true, pressedScale = pressedScale, reduceMotion = reducedMotion),
+        .appPressFeedback(interactionSource, enabled = true, pressedScale = pressedScale, reduceMotion = reducedMotion)
+        .then(
+          when {
+            useGlass ->
+              Modifier.audioLiquidGlassSurface(
+                shape = shape,
+                tintColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = if (pressed) 0.55f else 0.46f),
+                shadowElevation = 10.dp,
+                glowStrength = 1.15f,
+                shapeProvider = shapeProvider,
+              )
+            useGlassRim -> Modifier.connectedGlassRim(shape = shape, joinedAtTop = false, strength = 0.75f)
+            else -> Modifier
+          },
+        ),
   ) {
     Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
       content()
@@ -4870,12 +5114,21 @@ private fun RowScope.ExpressiveConnectedBarButton(
     animationSpec = weightSpec,
     label = "connectedWeight",
   )
+  val useGlass = liquidGlassActive() && LocalKyantPlayerBackdrop.current != null
   val containerColor by animateColorAsState(
     targetValue =
-      if (selected) {
-        MaterialTheme.colorScheme.secondaryContainer
+      if (useGlass) {
+        if (selected) {
+          MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.50f)
+        } else {
+          MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.34f)
+        }
       } else {
-        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)
+        if (selected) {
+          MaterialTheme.colorScheme.secondaryContainer
+        } else {
+          MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)
+        }
       },
     animationSpec =
       if (reducedMotion) {
@@ -4890,6 +5143,7 @@ private fun RowScope.ExpressiveConnectedBarButton(
     targetValue =
       when {
         !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+        useGlass && selected -> MaterialTheme.colorScheme.onSurface
         selected -> MaterialTheme.colorScheme.onSecondaryContainer
         else -> MaterialTheme.colorScheme.onSurfaceVariant
       },
@@ -4917,8 +5171,18 @@ private fun RowScope.ExpressiveConnectedBarButton(
         .height(height)
         .tvFocusHighlight(shape, enabled = enabled, focusedScale = 1.06f)
         .appPressFeedback(interactionSource, enabled, pressedScale = 0.92f, reduceMotion = reducedMotion)
-        .clip(shape)
-        .background(containerColor)
+        .then(
+          if (useGlass) {
+            Modifier.audioLiquidGlassSurface(
+              shape = shape,
+              tintColor = containerColor,
+              glowStrength = if (enabled) 1f else 0.45f,
+            )
+          } else {
+            Modifier
+          },
+        ).clip(shape)
+        .then(if (useGlass) Modifier else Modifier.background(containerColor))
         .then(
           if (onLongClick != null) {
             Modifier.combinedClickable(
@@ -4996,6 +5260,50 @@ private class ArtworkSwipeHandoff {
     inFlight = false
     outgoingArtwork = null
     return true
+  }
+}
+
+/**
+ * Horizontal drag that starts only once the gesture is clearly horizontal. A drag that leans
+ * more vertical is left untouched for the sheet underneath (swipe down to minimise) instead of
+ * being claimed as a track change on a slight diagonal.
+ */
+private suspend fun PointerInputScope.detectAxisLockedHorizontalDragGestures(
+  onDragStart: (Offset) -> Unit = {},
+  onDragEnd: () -> Unit = {},
+  onDragCancel: () -> Unit = {},
+  onHorizontalDrag: (PointerInputChange, Float) -> Unit,
+) {
+  awaitEachGesture {
+    val down = awaitFirstDown(requireUnconsumed = true)
+    var totalX = 0f
+    var totalY = 0f
+    var locked = false
+    while (true) {
+      val event = awaitPointerEvent()
+      val change = event.changes.firstOrNull { it.id == down.id } ?: break
+      val dx = change.position.x - change.previousPosition.x
+      val dy = change.position.y - change.previousPosition.y
+      if (!locked) {
+        if (change.isConsumed) break
+        totalX += dx
+        totalY += dy
+        val slop = viewConfiguration.touchSlop
+        if (abs(totalY) > slop && abs(totalY) >= abs(totalX)) break
+        if (abs(totalX) > slop && abs(totalX) > abs(totalY)) {
+          locked = true
+          onDragStart(change.position)
+          change.consume()
+          // Report the movement past the slop, like detectHorizontalDragGestures does.
+          onHorizontalDrag(change, totalX - if (totalX > 0f) slop else -slop)
+        }
+      } else {
+        change.consume()
+        onHorizontalDrag(change, dx)
+      }
+      if (!change.pressed) break
+    }
+    if (locked) onDragEnd() else onDragCancel()
   }
 }
 

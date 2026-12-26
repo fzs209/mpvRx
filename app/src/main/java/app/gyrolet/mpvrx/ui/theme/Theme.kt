@@ -66,6 +66,7 @@ import app.gyrolet.mpvrx.R
 import app.gyrolet.mpvrx.domain.fonts.GoogleFontsRepository
 import app.gyrolet.mpvrx.preferences.AppearancePreferences
 import app.gyrolet.mpvrx.preferences.preference.collectAsState
+import app.gyrolet.mpvrx.ui.components.PopupBackdropHost
 import app.gyrolet.mpvrx.utils.logging.Log
 import org.koin.compose.koinInject
 import kotlin.math.hypot
@@ -315,15 +316,19 @@ fun MpvrxTheme(
             }
         }
     }
+  // An explicitly downloaded font wins over the locale-based default (#1210): the locale
+  // check only guards the built-in rounded font, which lacks non-Latin glyphs. Glyphs the
+  // downloaded family does not cover fall back to the system font at render time.
   val resolvedFontFamily =
     when {
-      useSystemFont || localeNeedsSystemFont -> FontFamily.SansSerif
+      useSystemFont -> FontFamily.SansSerif
       downloadedFontFamily != null -> downloadedFontFamily
+      localeNeedsSystemFont -> FontFamily.SansSerif
       else -> GoogleSansRounded
     }
   val typography =
     remember(resolvedFontFamily, downloadedFontFamily, useSystemFont, localeNeedsSystemFont) {
-      if (useSystemFont || localeNeedsSystemFont) {
+      if (useSystemFont || (localeNeedsSystemFont && downloadedFontFamily == null)) {
         SystemTypography
       } else {
         typographyWithFontFamily(
@@ -390,11 +395,13 @@ fun MpvrxTheme(
         content = {
           ProvideTvFocusRipple {
             app.gyrolet.mpvrx.ui.utils.ProvideAppHaptics {
-              if (hostToasts) {
-                app.gyrolet.mpvrx.ui.components
-                  .AppToastHost(content)
-              } else {
-                content()
+              PopupBackdropHost {
+                if (hostToasts) {
+                  app.gyrolet.mpvrx.ui.components
+                    .AppToastHost(content)
+                } else {
+                  content()
+                }
               }
             }
           }

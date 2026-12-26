@@ -40,6 +40,7 @@ import app.gyrolet.mpvrx.ui.player.controls.components.tvFocusHighlight
 import app.gyrolet.mpvrx.ui.preferences.LocalInsidePreferenceCard
 import app.gyrolet.mpvrx.ui.preferences.LocalPlayerSettingsPanel
 import app.gyrolet.mpvrx.ui.preferences.PreferenceTileVisualState
+import app.gyrolet.mpvrx.ui.preferences.SettingsLayout
 import app.gyrolet.mpvrx.ui.preferences.playerSettingAvailability
 import app.gyrolet.mpvrx.ui.preferences.playerSettingSummary
 import app.gyrolet.mpvrx.ui.theme.AppMotion
@@ -90,6 +91,7 @@ fun SwitchPreference(
     }
   }
   val insideConnectedCard = LocalInsidePreferenceCard.current
+  val frostedGlass = app.gyrolet.mpvrx.ui.liquidglass.LocalPlayerGlassSurfaceActive.current
   val shape =
     when {
       insideConnectedCard -> MaterialTheme.shapes.small
@@ -114,12 +116,14 @@ fun SwitchPreference(
       containerColor =
         when {
           insideConnectedCard -> Color.Transparent
+          frostedGlass -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f)
           groupIndex != null -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f)
           else -> MaterialTheme.colorScheme.surfaceContainerLow
         },
       selectedContainerColor =
         when {
           insideConnectedCard -> Color.Transparent
+          frostedGlass -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.15f)
           groupIndex != null -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.90f)
           else -> MaterialTheme.colorScheme.secondaryContainer
         },
@@ -162,7 +166,10 @@ fun SwitchPreference(
             indication = androidx.compose.material3.ripple(),
             onValueChange = updateValue,
           ).then(if (compact) Modifier.heightIn(min = 48.dp) else Modifier)
-          .padding(horizontal = if (compact) 12.dp else 16.dp, vertical = if (compact) 8.dp else 12.dp),
+          .padding(
+            horizontal = if (compact) 12.dp else SettingsLayout.rowHorizontalPadding,
+            vertical = if (compact) 8.dp else SettingsLayout.rowVerticalPadding,
+          ),
       verticalAlignment = Alignment.CenterVertically,
     ) {
       if (icon != null) {

@@ -537,6 +537,11 @@ class PlayerActivity :
 
   @Volatile private var mediaRequestGeneration = 0L
   private var eofAdvanceJob: Job? = null
+  private var eofValidationRetryJob: Job? = null
+
+  // Generation whose end-of-file outcome already ran (edge, validation retry, or scrub-settle
+  // re-check), so exactly one of those entry points applies it. Cleared when eof clears.
+  @Volatile private var eofHandledGeneration: Long? = null
 
   @Volatile private var isAdvancingAtEof = false
 
@@ -686,7 +691,7 @@ class PlayerActivity :
               val shouldResume = resumeOnAudioFocusGain || playbackDelayedForAudioFocus
               resumeOnAudioFocusGain = false
               playbackDelayedForAudioFocus = false
-              if (shouldResume) PlaybackSession.setPropertyBoolean("pause", false)
+              if (shouldResume) PlaybackSession.resumePlaybackUnlessAtEof()
             }
           }
 
@@ -1072,6 +1077,7 @@ class PlayerActivity :
         }
       }
     }
+
   }
 
   override fun attachBaseContext(newBase: Context?) {
@@ -1414,13 +1420,28 @@ class PlayerActivity :
   private fun setupPlayerControls(ready: Boolean = true) {
     if (ready && !playerControlsReady) {
       playerControlsReady = true
+      if (FongMiMpv.isBuildSupported) {
+        lifecycleScope.launch {
+          PlaybackSession.propString["video-params/gamma"].collect { gamma ->
+            if (gamma != null && !decoderPreferences.hdrScreenOutput.get() && canIssueMpvCommands()) {
+              viewModel.refreshHdrScreenOutputForCurrentVideo()
+            }
+          }
+        }
+      }
       lifecycleScope.launch {
         // HDR shader/color-space changes can invalidate the sample even when the same TextureView
         // remains attached. React to the mode separately from the surface selection.
         var previousHdrSignature: Pair<Boolean, HdrScreenMode>? = null
         combine(
-          appearancePreferences.liquidGlassEnabled.changes(),
-          decoderPreferences.hdrScreenOutput.changes(),
+          combine(
+            appearancePreferences.liquidGlassEnabled.changes(),
+            appearancePreferences.liquidGlassInVideoPlayer.changes(),
+          ) { enabled, inVideo -> enabled && inVideo },
+          combine(
+            decoderPreferences.hdrScreenOutput.changes(),
+            PlaybackSession.propString["video-params/gamma"],
+          ) { enabled, gamma -> enabled || isNativeHdrSource(gamma) },
           decoderPreferences.hdrScreenMode.changes(),
           appearancePreferences.liquidGlassInHdr.changes(),
           decoderPreferences.mediaCodecEmbed.changes(),
@@ -4584,7 +4605,7 @@ class PlayerActivity :
           if (screenUnlockPlaybackController.consumeResumeAfterUnlockIfReady(deviceLocked)) {
             wasPlayingBeforePause = false
             if (viewModel.paused == true && !isFinishing && !isUserFinishing) {
-              viewModel.unpause()
+              viewModel.unpause(replayAtEof = false)
               updateKeepScreenOn(isPaused = false)
             }
             return@launch
@@ -5227,18 +5248,33 @@ class PlayerActivity :
     if (!isEof) {
       eofAdvanceJob?.cancel()
       eofAdvanceJob = null
+      eofValidationRetryJob?.cancel()
+      eofValidationRetryJob = null
+      eofHandledGeneration = null
       isAdvancingAtEof = false
       return
     }
     if (isAdvancingAtEof) return
     // Enabling background playback while watching does not transfer EOF ownership to the service.
     if (!MediaPlaybackService.activityForeground) return
+    // The eof edge, the validation retry, and the scrub-settle re-check can all arrive for
+    // the same end; only the first applies the outcome (advance, repeat, sleep-timer stop,
+    // close-after-eof, or stay paused), the rest are no-ops until eof clears again.
+    if (eofHandledGeneration == PlaybackSession.state.value.generation) return
     // The ViewModel copy of time-pos lags a seek that lands straight on EOF; eof-reached will not
     // fire again, so also read the session value mpv's event thread has already published.
     val durationSecs = viewModel.duration ?: 0
     val positionSecs = maxOf(viewModel.pos ?: 0, PlaybackSession.propInt["time-pos"].value ?: 0)
-    if (!PlaybackSession.isAtFileEnd(durationSecs.toDouble(), positionSecs.toDouble())) return
+    if (!PlaybackSession.isAtFileEnd(durationSecs.toDouble(), positionSecs.toDouble())) {
+      // The eof-reached edge fires exactly once, but a scrub released at the end (swipe or
+      // seekbar) fires it while the seek is still settling, before time-pos catches up; the
+      // validation above then rejects a real end-of-file and nothing re-fires when the seek
+      // lands. Re-check boundedly instead of stranding playback paused on the last frame.
+      scheduleEofValidationRetry(PlaybackSession.state.value.generation)
+      return
+    }
     if (fileName.isNotBlank()) saveVideoPlaybackState(fileName, immediate = true)
+    eofHandledGeneration = PlaybackSession.state.value.generation
 
     if (PlaybackSession.handleSleepTimerEndOfSong(PlaybackSession.state.value.generation)) return
     val isAudiobook =
@@ -5298,8 +5334,56 @@ class PlayerActivity :
     if (repeatAll) restartCurrentAtEof() else finishAtEofIfRequested()
   }
 
+  /**
+   * Re-runs [handleEndOfFile] after its position validation rejected an eof-reached edge.
+   * Validation failures are side-effect free (playback-state save, sleep timer and audiobook
+   * handling all run after the gate), so re-entry cannot double-apply them. The loop only
+   * repeats while validation keeps failing; the first attempt that passes it hands over to
+   * the handler exactly once and stops, so terminal outcomes (advance, repeat-one,
+   * sleep-timer stop, close-after-eof) are never applied twice. It also stops on generation
+   * change or eof-reached clearing (the user seeked away, which also cancels it via the
+   * false edge), and is bounded so a genuine mid-file eof flip (network stall) cannot spin
+   * forever.
+   */
+  private fun scheduleEofValidationRetry(generation: Long) {
+    if (eofValidationRetryJob?.isActive == true) return
+    eofValidationRetryJob =
+      lifecycleScope.launch {
+        repeat(EOF_VALIDATION_RETRY_ATTEMPTS) {
+          delay(EOF_VALIDATION_RETRY_DELAY_MS)
+          if (PlaybackSession.state.value.generation != generation) return@launch
+          if (PlaybackSession.getPropertyBoolean("eof-reached") != true) return@launch
+          if (isAdvancingAtEof) return@launch
+          val durationSecs = viewModel.duration ?: 0
+          val positionSecs = maxOf(viewModel.pos ?: 0, PlaybackSession.propInt["time-pos"].value ?: 0)
+          if (PlaybackSession.isAtFileEnd(durationSecs.toDouble(), positionSecs.toDouble())) {
+            handleEndOfFile(true)
+            return@launch
+          }
+        }
+      }
+  }
+
+  /**
+   * The ViewModel calls this (off the main thread) when a scrub seek has settled at the end
+   * of the file. Re-running the EOF handler here covers the cases where mpv's one-shot
+   * eof-reached edge fired before the seek landed and was cancelled by the seek's own eof
+   * clear, or never fired for a seek that landed while paused for the scrub; the handler's
+   * position validation and handled-generation guard keep it to exactly one outcome.
+   */
+  override fun handleSeekSettledAtEnd(): Boolean {
+    if (!MediaPlaybackService.activityForeground || isFinishing || isDestroyed) return false
+    val generation = PlaybackSession.state.value.generation
+    if (isAdvancingAtEof || eofHandledGeneration == generation) return true
+    runOnUiThread { handleEndOfFile(true) }
+    return true
+  }
+
   private fun restartCurrentAtEof() {
     isAdvancingAtEof = false
+    // The replay is a fresh pass through this file; its next end must be handled afresh
+    // even if the eof-clear edge from the seek back is not delivered.
+    eofHandledGeneration = null
     PlaybackSession.command("seek", "0", "absolute")
     viewModel.unpause()
   }
@@ -5461,6 +5545,7 @@ class PlayerActivity :
         if (recovery?.generation == loadGeneration) cancelPlaybackLoadRecovery()
         eofAdvanceJob?.cancel()
         eofAdvanceJob = null
+        eofHandledGeneration = null
         isAdvancingAtEof = false
         isReady = true
         if (playWhenFileLoaded) {
@@ -5944,6 +6029,7 @@ class PlayerActivity :
       primaryPosition = subtitlesPreferences.subPos.get(),
       forceAssOverride = subtitlesPreferences.overrideAssSubs.get(),
     )
+    applySubtitleSdhFilter(subtitlesPreferences.removeHI.get())
 
     Log.d(TAG, "Applied subtitle preferences")
   }
@@ -6370,7 +6456,22 @@ class PlayerActivity :
     state: PlaybackStateEntity?,
     loadGeneration: Long,
   ) {
-    if (state == null || viewModel.isAudioOnly.value || isCurrentMediaKnownAudio()) return
+    if (state == null) return
+
+    if (viewModel.isAudioOnly.value || isCurrentMediaKnownAudio()) {
+      // Audio follows its own resume setting instead of the video mode (ask / minimum duration).
+      // An explicit history/FAB resume overrides the kind gate for the launched item (#1204):
+      // plain long-form audio is not an imported audiobook, so the Audiobooks mode alone
+      // would restart it at zero even though the user tapped "Resume".
+      val currentItem = PlaybackSession.state.value.currentItem
+      if (!AudioResumePolicy.resumes(currentItem, forceResume = isExplicitHistoryResume(currentItem))) {
+        return
+      }
+      val savedPosition = state.lastPosition
+      if (!playerPreferences.savePositionOnQuit.get() || savedPosition <= 3) return
+      PlaybackSession.commandForGeneration(loadGeneration, "set", "time-pos", savedPosition.toString())
+      return
+    }
 
     val resumeMode = playerPreferences.resumePlaybackMode.get()
     val hasValidSavedPosition = state.lastPosition > 3
@@ -6643,11 +6744,11 @@ class PlayerActivity :
     // Transport intents control the existing session and must not replace its media/source intent.
     when (intent.action) {
       MediaPlaybackService.ACTION_NOTIFICATION_PREVIOUS -> {
-        viewModel.handleMediaPrevious(useQueue = true)
+        viewModel.handleMediaPrevious()
         return
       }
       MediaPlaybackService.ACTION_NOTIFICATION_NEXT -> {
-        viewModel.handleMediaNext(useQueue = true)
+        viewModel.handleMediaNext()
         return
       }
       MediaPlaybackService.ACTION_OPEN_PLAYER -> {
@@ -7189,10 +7290,16 @@ class PlayerActivity :
       positionRestoreOverride ?: scriptRestore ?: snapshotJump ?: AudiobookPlayback.positionForLoad(item, intent)
     val restoreSavedPosition = playerPreferences.savePositionOnQuit.get()
     val resumeMode = playerPreferences.resumePlaybackMode.get()
+    // Audio has its own resume setting; the video mode (ask, minimum duration) never applies to it.
+    // An explicit history/FAB resume overrides the setting's kind gate for the launched item.
+    val resumeAudio =
+      AudioResumePolicy.resumes(item, forceResume = isExplicitHistoryResume(item))
     // A video that was never played has nothing to restore, so it must not start held paused
     // behind the restore work that runs after FILE_LOADED.
     val savedState =
-      if (effectivePositionOverride == null && restoreSavedPosition && !item.isDefinitelyAudioOnly()) {
+      if (effectivePositionOverride == null && restoreSavedPosition &&
+        (!item.isDefinitelyAudioOnly() || resumeAudio)
+      ) {
         resolvePlaybackState(item.stableId, legacyMediaIdentifier)
       } else {
         null
@@ -7201,7 +7308,7 @@ class PlayerActivity :
     val initialPositionSeconds =
       if (effectivePositionOverride != null) {
         effectivePositionOverride.positionSeconds?.takeIf { it.isFinite() && it > 0.0 }
-      } else if (resumeMode == ResumePlaybackMode.Always) {
+      } else if (resumeAudio || resumeMode == ResumePlaybackMode.Always) {
         savedState
           ?.lastPosition
           ?.takeIf { it > 3 }
@@ -7913,11 +8020,18 @@ class PlayerActivity :
   private fun isKnownAudioLaunch(sourceIntent: Intent): Boolean =
     sourceIntent.getBooleanExtra("is_audio", false) ||
       sourceIntent.type?.startsWith("audio/") == true ||
+      isAudioContentUri(sourceIntent.data) ||
       HttpUtils.isDirectRadioUrl(sourceIntent.data) ||
       HttpUtils.isMusicStreamingUrl(sourceIntent.dataString) ||
       sequenceOf(sourceIntent.dataString, sourceIntent.getStringExtra("local_media_path"))
         .filterNotNull()
         .any { source -> source.fileExtension() in FileTypeUtils.AUDIO_EXTENSIONS }
+
+  /** A content:// URI whose provider reports an audio MIME type; there is no extension to read. */
+  private fun isAudioContentUri(uri: Uri?): Boolean =
+    uri != null &&
+      uri.scheme.equals("content", ignoreCase = true) &&
+      runCatching { contentResolver.getType(uri) }.getOrNull()?.startsWith("audio/") == true
 
   private fun applyPlaybackBrightnessPolicy(isAudio: Boolean = isAudioLayoutShown()) {
     if (isTelevision || isAudio || !playerPreferences.rememberBrightness.get()) {
@@ -8022,8 +8136,8 @@ class PlayerActivity :
             when (keyCode) {
               KeyEvent.KEYCODE_MEDIA_PLAY -> viewModel.handleMediaPlayPause(shouldPlay = true)
               KeyEvent.KEYCODE_MEDIA_PAUSE -> viewModel.handleMediaPlayPause(shouldPlay = false)
-              KeyEvent.KEYCODE_MEDIA_PREVIOUS -> viewModel.handleMediaPrevious(useQueue = true)
-              KeyEvent.KEYCODE_MEDIA_NEXT -> viewModel.handleMediaNext(useQueue = true)
+              KeyEvent.KEYCODE_MEDIA_PREVIOUS -> viewModel.handleMediaPrevious()
+              KeyEvent.KEYCODE_MEDIA_NEXT -> viewModel.handleMediaNext()
             }
           }
           return true
@@ -8056,6 +8170,13 @@ class PlayerActivity :
           player.onKey(modifierEvent)
           return true
         }
+        // With nothing on screen to navigate, Up adjusts screen brightness (#1181).
+        // Focus navigation keeps Up whenever controls or an overlay are shown.
+        if (isNoSheetOpen && viewModel.panelShown.value == Panels.None && !viewModel.controlsShown.value) {
+          viewModel.changeBrightnessTo(viewModel.currentBrightness.value + 0.1f)
+          viewModel.displayBrightnessSlider()
+          return true
+        }
         return super.onKeyDown(keyCode, event)
       }
 
@@ -8075,6 +8196,17 @@ class PlayerActivity :
 
         if (isNoSheetOpen) {
           when (keyCode) {
+            KeyEvent.KEYCODE_DPAD_DOWN -> {
+              // Mirror of DPAD_UP brightness above; focus navigation keeps Down
+              // whenever controls or an overlay are shown.
+              if (viewModel.panelShown.value == Panels.None && !viewModel.controlsShown.value) {
+                viewModel.changeBrightnessTo(viewModel.currentBrightness.value - 0.1f)
+                viewModel.displayBrightnessSlider()
+                return true
+              }
+              return super.onKeyDown(keyCode, event)
+            }
+
             KeyEvent.KEYCODE_DPAD_RIGHT -> {
               viewModel.handleRightTap()
               return true
@@ -8089,13 +8221,34 @@ class PlayerActivity :
         return super.onKeyDown(keyCode, event)
       }
 
-      KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+      KeyEvent.KEYCODE_DPAD_CENTER,
+      KeyEvent.KEYCODE_ENTER,
+      KeyEvent.KEYCODE_NUMPAD_ENTER,
+      -> {
         if (hasModifiers) {
           player.onKey(modifierEvent)
           return true
         }
         if (isTrackSheetOpen) {
           return super.onKeyDown(keyCode, event)
+        }
+        // Remote/keyboard additions (#1181), only while nothing is on screen to
+        // operate: a click frame-steps while paused, and holding the key resets
+        // playback speed to the default multiplier. Otherwise the key keeps its
+        // focus/click role.
+        val noOverlay = isNoSheetOpen && viewModel.panelShown.value == Panels.None
+        val controlsHidden = !viewModel.controlsShown.value
+        val repeatCount = event?.repeatCount ?: 0
+        if (repeatCount > 0) {
+          if (noOverlay && controlsHidden) {
+            if (repeatCount == 1) viewModel.resetPlaybackSpeed()
+            return true
+          }
+          return super.onKeyDown(keyCode, event)
+        }
+        if (noOverlay && controlsHidden && viewModel.paused == true && !viewModel.isAudioOnly.value) {
+          viewModel.frameStepForward()
+          return true
         }
         return super.onKeyDown(keyCode, event)
       }
@@ -8207,6 +8360,20 @@ class PlayerActivity :
     if (isTelevision && consumedTvRemoteKeys.remove(keyCode)) return true
     if (isTelevision && TvPlayerRemotePolicy.isNavigationKey(keyCode)) {
       return super.onKeyUp(keyCode, event)
+    }
+    // Media transport keys are consumed by the settings-aware handlers in onKeyDown; forwarding
+    // their release to mpv would let mpv's own NEXT/PREV/PLAYPAUSE bindings bypass those settings.
+    when (keyCode) {
+      KeyEvent.KEYCODE_MEDIA_PREVIOUS,
+      KeyEvent.KEYCODE_MEDIA_NEXT,
+      KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+      KeyEvent.KEYCODE_MEDIA_PLAY,
+      KeyEvent.KEYCODE_MEDIA_PAUSE,
+      KeyEvent.KEYCODE_HEADSETHOOK,
+      KeyEvent.KEYCODE_MEDIA_REWIND,
+      KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
+      KeyEvent.KEYCODE_MEDIA_STOP,
+      -> return true
     }
     event?.let {
       if (player.onKey(it)) return true
@@ -9572,6 +9739,27 @@ class PlayerActivity :
       launchSource == "quick_play_fab"
 
   /**
+   * True when [item] is the very file an explicit history-resume launch asked to continue, so
+   * its saved position must win over the audio-resume kind gate (#1204). Scoped to the launched
+   * item: skipping to the next queue entry does not inherit the override. Identity is checked
+   * by URI and by resolved local path, because the launch URI form (e.g. a DocumentsProvider
+   * document URI from history) and the queue item form (MediaStore URI) routinely differ.
+   */
+  private fun isExplicitHistoryResume(item: PlaybackItem?): Boolean {
+    if (item == null || !isHistoryResumeLaunchSource(intent.getStringExtra("launch_source"))) {
+      return false
+    }
+    val intentUri = intent.dataString ?: return false
+    if (item.originalUri == intentUri) return true
+    val intentPath =
+      parsePathFromIntent(intent)?.let(::normalizePlaylistFilePath) ?: return false
+    val itemPath =
+      item.originalUri.takeIf { it.startsWith("/") }
+        ?: Uri.parse(item.originalUri).resolveLocalPath(this)
+    return itemPath != null && normalizePlaylistFilePath(itemPath) == intentPath
+  }
+
+  /**
    * Keeps [PlayerPreferences.lastPlaybackQueueSnapshot] in step with the queue that is actually
    * playing, so a later last-played FAB resume can restore exactly where the song was last
    * played from — its folder queue, the all-songs list, a user playlist, a search result (#1127).
@@ -9672,17 +9860,43 @@ class PlayerActivity :
     return true
   }
 
-  /** The MediaStore id of the file at [path], or null when it is not indexed. One query. */
-  private fun mediaStoreIdForPath(path: String): String? = runCatching {
-    contentResolver
-      .query(
-        MediaStore.Files.getContentUri("external"),
-        arrayOf(MediaStore.MediaColumns._ID),
-        "${MediaStore.MediaColumns.DATA} = ?",
-        arrayOf(path),
-        null,
-      )?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
-  }.getOrNull()
+  /** The MediaStore id of the file at [path], or null when it is not indexed. */
+  private fun mediaStoreIdForPath(path: String): String? {
+    val byDataPath =
+      runCatching {
+        contentResolver
+          .query(
+            MediaStore.Files.getContentUri("external"),
+            arrayOf(MediaStore.MediaColumns._ID),
+            "${MediaStore.MediaColumns.DATA} = ?",
+            arrayOf(path),
+            null,
+          )?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+      }.getOrNull()
+    if (byDataPath != null) return byDataPath
+
+    // DATA reverse lookups return no rows for most media on scoped storage (Android 11+),
+    // which silently disabled cheap snapshot matching against MediaStore-URI queues (#1204).
+    // RELATIVE_PATH + DISPLAY_NAME is the queryable equivalent for indexed primary-storage
+    // files; other volumes keep relying on the full-library fallback.
+    val file = File(path)
+    val parent = file.parent ?: return null
+    val primaryRoot = "/storage/emulated/0"
+    if (!parent.startsWith(primaryRoot)) return null
+    val relativeDir = parent.removePrefix(primaryRoot).trim('/')
+    val relativePath = if (relativeDir.isEmpty()) "" else "$relativeDir/"
+    return runCatching {
+      contentResolver
+        .query(
+          MediaStore.Files.getContentUri("external"),
+          arrayOf(MediaStore.MediaColumns._ID),
+          "${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND " +
+            "${MediaStore.MediaColumns.DISPLAY_NAME} = ?",
+          arrayOf(relativePath, file.name),
+          null,
+        )?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+    }.getOrNull()
+  }
 
   /**
    * Queue for a history-resume launch: the exact queue the file was last played from when a
@@ -9830,8 +10044,26 @@ class PlayerActivity :
       val resolvedUri = sourceIntent.dataString
       val derivedIndex =
         allVideos.indexOfFirst { video ->
-          video.path == resolvedPath || video.uri.toString() == resolvedUri
+          video.path == resolvedPath ||
+            video.uri.toString() == resolvedUri ||
+            // The launch URI and the library URI are routinely different forms of the same
+            // file (DocumentsProvider document URI vs MediaStore URI vs plain path); match
+            // by shared identity keys so a failed path resolution cannot fall through to
+            // index 0 and play an unrelated song (#1204).
+            RecentlyPlayedOps.matchesMediaPath(resolvedUri, video.path, video.uri) ||
+            (resolvedPath != null &&
+              RecentlyPlayedOps.matchesMediaPath(resolvedPath, video.path, video.uri))
         }
+      // A history/FAB resume names one exact file. When it is not in the library (a
+      // Downloads/SAF document, a file outside the scanned folders), replacing the launch
+      // queue with the library would hand playback to an unrelated item and lose the
+      // resumed file, so keep the launch queue instead.
+      val isHistoryResume =
+        isHistoryResumeLaunchSource(sourceIntent.getStringExtra("launch_source"))
+      if (derivedIndex < 0 && isHistoryResume) {
+        Log.d(TAG, "$logPrefix skipped: the resumed item is not in the all-videos playlist")
+        return
+      }
       val syntheticItems =
         allVideos.mapIndexed { index, video ->
           PlaylistItemEntity(
@@ -9876,9 +10108,11 @@ class PlayerActivity :
           derivedIndex.takeIf { it >= 0 }
             ?: playlistIndex.coerceIn(0, (playlistUris.lastIndex).coerceAtLeast(0))
         Log.d(TAG, "$logPrefix ${playlistUris.size} items from all-videos playlist")
-        val restoringSavedSelection = pendingSavedPlaylistSelection != null
-        if (restoringSavedSelection) {
-          applyPendingSavedSelection(playlist)
+        // A history/FAB resume already names the item to play; a saved Activity cursor from
+        // the previous queue must not override it (its numeric fallback can point anywhere).
+        val restoringSavedSelection = pendingSavedPlaylistSelection != null && !isHistoryResume
+        if (pendingSavedPlaylistSelection != null) {
+          if (restoringSavedSelection) applyPendingSavedSelection(playlist)
           pendingSavedPlaylistSelection = null
         }
         publishPlaylistToSession()
@@ -10236,6 +10470,10 @@ class PlayerActivity :
     private const val MEDIA_BULK_QUERY_CHUNK = 500
     private const val UNPREFETCHED_GEOMETRY_WAIT_MS = 80L
     private const val LATE_GEOMETRY_WAIT_MS = 2_000L
+
+    // Bounded re-checks for an eof-reached edge whose position validation raced a settling seek.
+    private const val EOF_VALIDATION_RETRY_DELAY_MS = 200L
+    private const val EOF_VALIDATION_RETRY_ATTEMPTS = 25
 
     /** Start playback at this many seconds in, overriding resume-from-history. Set by snapshot jumps. */
     const val EXTRA_START_POSITION_SECONDS = "start_position_seconds"

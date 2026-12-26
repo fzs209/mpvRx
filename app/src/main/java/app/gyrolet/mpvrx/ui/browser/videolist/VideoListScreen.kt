@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -62,7 +64,9 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -217,6 +221,7 @@ data class VideoListScreen(
     var internalSearchQuery by rememberSaveable { mutableStateOf("") }
     var internalIsSearching by rememberSaveable { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
     val displayedVideosWithInfo =
       remember(sortedVideosWithInfo, internalSearchQuery, internalIsSearching) {
         if (!internalIsSearching || internalSearchQuery.isBlank()) {
@@ -284,7 +289,7 @@ data class VideoListScreen(
     // Selection manager
     val selectionManager =
       rememberSelectionManager(
-        items = sortedVideos,
+        items = displayedVideosWithInfo.map { it.video },
         getId = { it.id },
         onDeleteItems = { items, _ -> viewModel.deleteVideos(items) },
         onRenameItem = { video, newName -> viewModel.renameVideo(video, newName) },
@@ -407,6 +412,7 @@ data class VideoListScreen(
     LaunchedEffect(selectionManager.isInSelectionMode) {
       if (selectionManager.isInSelectionMode) {
         // Entering selection mode: Show floating bar immediately
+        keyboardController?.hide()
         showFloatingBottomBar = true
       } else {
         // Exiting selection mode: Hide floating bar
@@ -418,9 +424,14 @@ data class VideoListScreen(
     app.gyrolet.mpvrx.ui.browser
       .NavigationBarSelectionEffect(selectionManager.isInSelectionMode)
 
-    // Predictive back: Only intercept when in selection mode
-    BackHandler(enabled = selectionManager.isInSelectionMode) {
-      selectionManager.clear()
+    // Predictive back: selection first, then search, matching the other library screens.
+    BackHandler(enabled = selectionManager.isInSelectionMode || internalIsSearching) {
+      if (selectionManager.isInSelectionMode) {
+        selectionManager.clear()
+      } else {
+        internalIsSearching = false
+        internalSearchQuery = ""
+      }
     }
 
     val bottomBarBackdrop = rememberBrowserBottomBarBackdrop()
@@ -436,7 +447,7 @@ data class VideoListScreen(
           app.gyrolet.mpvrx.ui.theme
             .wallpaperAwareBackgroundColor(),
         topBar = {
-          if (internalIsSearching) {
+          if (internalIsSearching && !selectionManager.isInSelectionMode) {
             InlineSearchBar(
               query = internalSearchQuery,
               onQueryChange = { internalSearchQuery = it },
@@ -470,7 +481,7 @@ data class VideoListScreen(
               title = displayFolderName,
               isInSelectionMode = selectionManager.isInSelectionMode,
               selectedCount = selectionManager.selectedCount,
-              totalCount = sortedVideosWithInfo.size,
+              totalCount = displayedVideosWithInfo.size,
               onBackClick = {
                 if (selectionManager.isInSelectionMode) {
                   selectionManager.clear()
@@ -613,7 +624,13 @@ data class VideoListScreen(
             },
             onVideoLongClick = { video -> if (!archiveFolder) selectionManager.handleLongClick(video) },
             isFabVisible = isFabVisible,
-            modifier = Modifier.padding(padding),
+            modifier =
+              Modifier.padding(
+                top = padding.calculateTopPadding(),
+                start = padding.calculateStartPadding(androidx.compose.ui.platform.LocalLayoutDirection.current),
+                end = padding.calculateEndPadding(androidx.compose.ui.platform.LocalLayoutDirection.current),
+              ),
+            bottomInset = padding.calculateBottomPadding(),
             showFloatingBottomBar = showFloatingBottomBar,
             mediaLayoutMode = mediaLayoutMode,
             isAudio = isAudio,
@@ -902,6 +919,7 @@ internal fun VideoListContent(
   onVideoLongClick: (Video) -> Unit,
   isFabVisible: androidx.compose.runtime.MutableState<Boolean>,
   modifier: Modifier = Modifier,
+  bottomInset: Dp = 0.dp,
   showFloatingBottomBar: Boolean = false,
   mediaLayoutMode: app.gyrolet.mpvrx.preferences.MediaLayoutMode,
   isAudio: Boolean = false,
@@ -926,10 +944,11 @@ internal fun VideoListContent(
   val density = LocalDensity.current
   val navigationBarHeight = app.gyrolet.mpvrx.ui.browser.LocalNavigationBarHeight.current
   val bottomPadding =
-    maxOf(
-      navigationBarHeight,
-      if (showFloatingBottomBar) app.gyrolet.mpvrx.ui.browser.NavigationBarState.selectionBarClearance else 0.dp,
-    )
+    bottomInset +
+      maxOf(
+        navigationBarHeight,
+        if (showFloatingBottomBar) app.gyrolet.mpvrx.ui.browser.NavigationBarState.selectionBarClearance else 0.dp,
+      )
   val tapThumbnailToSelect by gesturePreferences.tapThumbnailToSelect.collectAsState()
   val showSubtitleIndicator by browserPreferences.showSubtitleIndicator.collectAsState()
   val showVideoThumbnails by browserPreferences.showVideoThumbnails.collectAsState()

@@ -78,10 +78,13 @@ class AppearancePreferences(
   val customWallpaperAlpha = preferenceStore.getFloat("custom_wallpaper_alpha", 1f)
   val customWallpaperUseColors = preferenceStore.getBoolean("custom_wallpaper_use_colors", false)
   val amoledMode = preferenceStore.getBoolean("amoled_mode", false)
+  val enableBounceAnimation = preferenceStore.getBoolean("enable_bounce_animation", false)
 
   // Opt-in: glass records the screen behind it every frame and moves player video to a TextureView.
   val liquidGlassEnabled = preferenceStore.getBoolean("liquid_glass_enabled", false)
   val liquidGlassInHdr = preferenceStore.getBoolean("liquid_glass_in_hdr", false)
+  val liquidGlassInVideoPlayer = preferenceStore.getBoolean("liquid_glass_in_video_player", true)
+  val liquidGlassInAudioPlayer = preferenceStore.getBoolean("liquid_glass_in_audio_player", true)
   val liquidGlassOpacity = preferenceStore.getFloat("liquid_glass_opacity", 1f)
   val liquidGlassBlur = preferenceStore.getFloat("liquid_glass_blur", 1f)
   val liquidGlassRefractionHeight = preferenceStore.getFloat("liquid_glass_refraction_height", 1f)
@@ -100,11 +103,6 @@ class AppearancePreferences(
   val liquidGlassHighlightStrength = preferenceStore.getFloat("liquid_glass_highlight_strength", 1f)
   val liquidGlassHighlightWidth = preferenceStore.getFloat("liquid_glass_highlight_width", 1f)
   val liquidGlassHighlightBlur = preferenceStore.getFloat("liquid_glass_highlight_blur", 1f)
-
-  // Cheap Smoovie-style frost: translucent gradient fill + lit rim, no backdrop sampling or
-  // blur, so it works on every Android version. Mutually exclusive with Liquid Glass:
-  // enabling one disables the other (see setFrostedEffectEnabled / setLiquidGlassEnabled).
-  val frostedEffectEnabled = preferenceStore.getBoolean("frosted_effect_enabled", false)
   val navigationBarGlow = preferenceStore.getBoolean("navigation_bar_glow", true)
   val connectedMiniPlayerNavigation = preferenceStore.getBoolean("connected_mini_player_navigation", true)
 
@@ -189,18 +187,6 @@ class AppearancePreferences(
   val lastRandomBackground = preferenceStore.getString("last_random_background", "")
   val lastRandomBackgroundDay = preferenceStore.getLong("last_random_background_day", 0L)
 
-  /** Frosted and Liquid Glass are alternatives: enabling Frosted first disables Liquid Glass. */
-  fun setFrostedEffectEnabled(enabled: Boolean) {
-    if (enabled) liquidGlassEnabled.set(false)
-    frostedEffectEnabled.set(enabled)
-  }
-
-  /** Enabling Liquid Glass first disables the Frosted effect. */
-  fun setLiquidGlassEnabled(enabled: Boolean) {
-    if (enabled) frostedEffectEnabled.set(false)
-    liquidGlassEnabled.set(enabled)
-  }
-
   fun resetLiquidGlassOptions() {
     listOf<Preference<*>>(
       liquidGlassOpacity,
@@ -261,11 +247,6 @@ class AppearancePreferences(
     // The advanced Liquid Glass optics rely on modern Android rendering primitives. A restored
     // preference must not re-enable the expensive glass path on Android 11 or below.
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && liquidGlassEnabled.get()) {
-      liquidGlassEnabled.set(false)
-    }
-
-    // A restored backup may carry both flags; Frosted wins and Liquid Glass is turned off first.
-    if (frostedEffectEnabled.get() && liquidGlassEnabled.get()) {
       liquidGlassEnabled.set(false)
     }
 

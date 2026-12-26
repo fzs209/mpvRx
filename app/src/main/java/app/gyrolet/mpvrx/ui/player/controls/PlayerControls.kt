@@ -140,10 +140,14 @@ import app.gyrolet.mpvrx.ui.components.SwipeDismissibleToast
 import app.gyrolet.mpvrx.ui.icons.Icon
 import app.gyrolet.mpvrx.ui.icons.Icons
 import app.gyrolet.mpvrx.ui.liquidglass.AdaptiveControlsContainer
+import app.gyrolet.mpvrx.ui.liquidglass.LiquidGlassPlayerKind
 import app.gyrolet.mpvrx.ui.liquidglass.LiquidPillButton
+import app.gyrolet.mpvrx.ui.liquidglass.LocalGlassSettings
 import app.gyrolet.mpvrx.ui.liquidglass.LocalKyantPlayerBackdrop
+import app.gyrolet.mpvrx.ui.liquidglass.LocalLiquidGlassPlayerKind
 import app.gyrolet.mpvrx.ui.liquidglass.LocalPlayerHdrOutputEnabled
 import app.gyrolet.mpvrx.ui.liquidglass.LocalPlayerLiquidGlassActive
+import app.gyrolet.mpvrx.ui.liquidglass.collectGlassSettings
 import app.gyrolet.mpvrx.ui.player.ControlsAnimationStyle
 import app.gyrolet.mpvrx.ui.player.DeclaredPlaybackMediaKind
 import app.gyrolet.mpvrx.ui.player.Decoder.Companion.getDecoderFromValue
@@ -187,6 +191,7 @@ import app.gyrolet.mpvrx.ui.player.controls.components.sheets.toFixed
 import app.gyrolet.mpvrx.ui.player.controls.components.tvFocusHighlight
 import app.gyrolet.mpvrx.ui.player.controls.components.tvInitialFocus
 import app.gyrolet.mpvrx.ui.player.declaredMediaKind
+import app.gyrolet.mpvrx.ui.player.isNativeHdrSource
 import app.gyrolet.mpvrx.ui.player.shouldUseTextureRendering
 import app.gyrolet.mpvrx.ui.theme.AppMotion
 import app.gyrolet.mpvrx.ui.theme.playerRippleConfiguration
@@ -230,7 +235,9 @@ internal fun AudioPlayerScreen(
 ) {
   val playerPreferences = koinInject<PlayerPreferences>()
   val appearancePreferences = koinInject<AppearancePreferences>()
-  val enableLiquidGlass by appearancePreferences.liquidGlassEnabled.collectAsState()
+  val audioLiquidGlassEnabled by appearancePreferences.liquidGlassEnabled.collectAsState()
+  val liquidGlassInAudioPlayer by appearancePreferences.liquidGlassInAudioPlayer.collectAsState()
+  val enableLiquidGlass = audioLiquidGlassEnabled && liquidGlassInAudioPlayer
   val playbackQueue by PlaybackSession.queue.collectAsStateWithLifecycle()
   val activity = LocalActivity.current
   val currentPlaybackItem = playbackQueue.currentItem
@@ -331,34 +338,42 @@ internal fun AudioPlayerScreen(
   // Only sheets and panels sample this layer; the controls would otherwise sample themselves.
   val audioBackdrop = rememberLayerBackdrop()
   Box(modifier = modifier.fillMaxSize()) {
-    AudioPlayerControls(
-      viewModel = viewModel,
-      mediaTitle = mediaTitle,
-      onBackPress = onBackPress,
-      onOpenSheet = onOpenSheet,
-      onOpenPanel = onOpenPanel,
-      onSwitchToVideo = {
-        if (inAppSheet != null && activity != null) {
-          val intent =
-            Intent(activity, PlayerActivity::class.java).apply {
-              action = MediaPlaybackService.ACTION_OPEN_PLAYER
-              putExtra("is_audio", true)
-              putExtra("internal_launch", true)
-              putExtra(PlayerActivity.EXTRA_PLAYER_PRESENTATION_VIDEO, true)
-              flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            }
-          activity.startActivity(intent)
-        } else {
-          viewModel.setAudioPlayerPresentation(false)
-        }
-      },
-      modifier = if (enableLiquidGlass) Modifier.layerBackdrop(audioBackdrop) else Modifier,
-      sheetBackdrop = audioBackdrop.takeIf { enableLiquidGlass },
-      inAppSheet = inAppSheet,
-    )
+    CompositionLocalProvider(
+      LocalLiquidGlassPlayerKind provides LiquidGlassPlayerKind.Audio,
+      LocalPlayerLiquidGlassActive provides enableLiquidGlass,
+      LocalKyantPlayerBackdrop provides audioBackdrop.takeIf { enableLiquidGlass },
+    ) {
+      AudioPlayerControls(
+        viewModel = viewModel,
+        mediaTitle = mediaTitle,
+        onBackPress = onBackPress,
+        onOpenSheet = onOpenSheet,
+        onOpenPanel = onOpenPanel,
+        onSwitchToVideo = {
+          if (inAppSheet != null && activity != null) {
+            val intent =
+              Intent(activity, PlayerActivity::class.java).apply {
+                action = MediaPlaybackService.ACTION_OPEN_PLAYER
+                putExtra("is_audio", true)
+                putExtra("internal_launch", true)
+                putExtra(PlayerActivity.EXTRA_PLAYER_PRESENTATION_VIDEO, true)
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+              }
+            activity.startActivity(intent)
+          } else {
+            viewModel.setAudioPlayerPresentation(false)
+          }
+        },
+        modifier = if (enableLiquidGlass) Modifier.layerBackdrop(audioBackdrop) else Modifier,
+        sheetBackdrop = audioBackdrop.takeIf { enableLiquidGlass },
+        inAppSheet = inAppSheet,
+      )
+    }
 
     CompositionLocalProvider(
       LocalKyantPlayerBackdrop provides audioBackdrop.takeIf { enableLiquidGlass },
+      LocalLiquidGlassPlayerKind provides LiquidGlassPlayerKind.Audio,
+      LocalPlayerLiquidGlassActive provides enableLiquidGlass,
     ) {
       PlayerSheets(
         viewModel = viewModel,
@@ -434,7 +449,10 @@ fun PlayerControls(
   val aiEnabled by aiPreferences.enabled.collectAsState()
   val realtimeSubsEnabled by aiPreferences.realtimeSubsEnabled.collectAsState()
   val liquidGlassPreference by appearancePreferences.liquidGlassEnabled.collectAsState()
+  val glassInAudio by appearancePreferences.liquidGlassInAudioPlayer.collectAsState()
+  val liquidGlassInVideoPlayer by appearancePreferences.liquidGlassInVideoPlayer.collectAsState()
   val liquidGlassInHdr by appearancePreferences.liquidGlassInHdr.collectAsState()
+  val sourceGamma by PlaybackSession.propString["video-params/gamma"].collectAsStateWithLifecycle()
   val hdrOutputPreference by koinInject<DecoderPreferences>().hdrScreenOutput.collectAsState()
   val mediaCodecEmbedPreference by koinInject<DecoderPreferences>().mediaCodecEmbed.collectAsState()
   // Glass needs the video on the Compose-recordable renderer, so this mirrors the renderer choice.
@@ -442,8 +460,8 @@ fun PlayerControls(
   // mpv.conf), every player control uses its regular form, exactly as with Liquid Glass off.
   val videoLiquidGlass =
     shouldUseTextureRendering(
-      liquidGlass = liquidGlassPreference,
-      hdrOutput = hdrOutputPreference,
+      liquidGlass = liquidGlassPreference && liquidGlassInVideoPlayer,
+      hdrOutput = hdrOutputPreference || isNativeHdrSource(sourceGamma),
       liquidGlassInHdr = liquidGlassInHdr,
       mediaCodecEmbed = mediaCodecEmbedPreference,
     )
@@ -649,7 +667,8 @@ fun PlayerControls(
     return
   }
   // Audio here shows album art from its own layer, which glass samples without a video renderer.
-  val enableLiquidGlass = if (defaultAudioPlayer) liquidGlassPreference else videoLiquidGlass
+  val enableLiquidGlass =
+    if (defaultAudioPlayer) liquidGlassPreference && glassInAudio else videoLiquidGlass
 
   val playerActivity = LocalActivity.current as PlayerActivity
   val configuration = LocalConfiguration.current
@@ -953,6 +972,7 @@ fun PlayerControls(
     CompositionLocalProvider(
       LocalPlayerHdrOutputEnabled provides isHdrOutputEnabled,
       LocalPlayerLiquidGlassActive provides enableLiquidGlass,
+      LocalLiquidGlassPlayerKind provides LiquidGlassPlayerKind.Video,
       LocalForceDarkPlayerButtonsBackground provides forceDarkButtonBackground,
     ) {
       PlayerControlsContentTheme {
@@ -1105,9 +1125,11 @@ fun PlayerControls(
   }
 
   CompositionLocalProvider(
+    LocalGlassSettings provides if (enableLiquidGlass) collectGlassSettings(isHdrOutputEnabled) else null,
     LocalKyantPlayerBackdrop provides playerKyantBackdrop,
     LocalPlayerHdrOutputEnabled provides isHdrOutputEnabled,
     LocalPlayerLiquidGlassActive provides enableLiquidGlass,
+    LocalLiquidGlassPlayerKind provides LiquidGlassPlayerKind.Video,
     LocalForceDarkPlayerButtonsBackground provides forceDarkButtonBackground,
     LocalPlayerButtonsOpacity provides playerButtonsBackgroundOpacity.coerceIn(0f, 1f),
   ) {
@@ -1942,6 +1964,7 @@ fun PlayerControls(
                       resetControlsTimestamp.value = System.currentTimeMillis()
                       viewModel.skipActiveSegment()
                     },
+                    surfaceColor = segmentSurfaceColor,
                     horizontalPadding = 16.dp,
                     height = 40.dp,
                   ) {
@@ -2037,7 +2060,7 @@ fun PlayerControls(
                       Text(
                         text = bufferText,
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        color = playerButtonContentColor(),
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                       )
@@ -2086,7 +2109,7 @@ fun PlayerControls(
                       onClick = {
                         if (viewModel.hasPrevious()) {
                           resetControlsTimestamp.value = System.currentTimeMillis()
-                          viewModel.playPrevious()
+                          viewModel.handleMediaPrevious()
                         }
                       },
                       modifier =
@@ -2120,7 +2143,7 @@ fun PlayerControls(
                     AdaptiveControlsContainer(
                       onClick = {
                         resetControlsTimestamp.value = System.currentTimeMillis()
-                        viewModel.pauseUnpause()
+                        viewModel.handleMediaPlayPause()
                       },
                       modifier =
                         Modifier
@@ -2145,7 +2168,7 @@ fun PlayerControls(
                       onClick = {
                         if (viewModel.hasNext()) {
                           resetControlsTimestamp.value = System.currentTimeMillis()
-                          viewModel.playNext()
+                          viewModel.handleMediaNext()
                         }
                       },
                       modifier =
@@ -2180,7 +2203,7 @@ fun PlayerControls(
                   AdaptiveControlsContainer(
                     onClick = {
                       resetControlsTimestamp.value = System.currentTimeMillis()
-                      viewModel.pauseUnpause()
+                      viewModel.handleMediaPlayPause()
                     },
                     modifier =
                       Modifier
@@ -2278,8 +2301,10 @@ fun PlayerControls(
                 val precisePosition by viewModel.precisePosition.collectAsStateWithLifecycle()
                 val invertDuration by playerPreferences.invertDuration.collectAsState()
                 val remaining by PlaybackSession.propFloat["playtime-remaining"].collectAsStateWithLifecycle()
+                val playbackSpeed by PlaybackSession.propFloat["speed"].collectAsStateWithLifecycle()
                 val seekbarStyle by appearancePreferences.seekbarStyle.collectAsState()
                 val useWavySeekbar by playerPreferences.useWavySeekbar.collectAsState()
+                val relativeSeek by gesturePreferences.useRelativeSeeking.collectAsState()
                 val displayedSeekbarPosition = precisePosition
                 val isPlayerSeeking = isSeeking || (mpvSeekingState.value ?: false)
                 // Memoize the immutable copies so they are not reallocated on every position
@@ -2317,19 +2342,19 @@ fun PlayerControls(
                 SeekbarWithTimers(
                   isLive = isLiveMedia,
                   position = displayedSeekbarPosition,
-                  committedPosition = precisePosition,
                   externalScrubbing = isHorizontalSeekActive,
                   duration = seekbarDuration,
                   remaining = effectiveRemaining,
+                  speed = playbackSpeed ?: 1f,
                   onValueChange = {
-                    isSeeking = true
-                    resetControlsTimestamp.value = System.currentTimeMillis()
-                    viewModel.scrubTo(it)
+                    // isSeeking already suspends auto-hide. Restart its timer only on release.
+                    if (!isSeeking) isSeeking = true
+                    if (relativeSeek) viewModel.previewVideoSeek(it) else viewModel.scrubTo(it)
                   },
                   onValueChangeFinished = { targetPosition ->
                     isSeeking = false
                     resetControlsTimestamp.value = System.currentTimeMillis()
-                    viewModel.seekFromScrub(targetPosition)
+                    viewModel.seekFromScrub(targetPosition, relativeVideo = relativeSeek)
                     viewModel.showControls()
                   },
                   timersInverted = Pair(false, invertDuration),

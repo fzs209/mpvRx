@@ -23,13 +23,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -39,10 +41,13 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import app.gyrolet.mpvrx.ui.components.AppSlider
+import app.gyrolet.mpvrx.R
+import app.gyrolet.mpvrx.presentation.components.AppDropdownMenu
+import app.gyrolet.mpvrx.presentation.components.AppDropdownMenuItem
 import app.gyrolet.mpvrx.ui.icons.Icon
 import app.gyrolet.mpvrx.ui.icons.Icons
 import app.gyrolet.mpvrx.ui.player.HdrScreenMode
+import app.gyrolet.mpvrx.ui.player.LinearToneMap
 import app.gyrolet.mpvrx.ui.player.PlayerViewModel
 import app.gyrolet.mpvrx.ui.theme.AppConnectedShapeTokens
 import app.gyrolet.mpvrx.ui.theme.AppShapeScale
@@ -58,13 +63,8 @@ fun HdrScreenOutputPanel(
   modifier: Modifier = Modifier,
 ) {
   val mode by viewModel.hdrScreenMode.collectAsState()
+  val preview by viewModel.hdrPreview.collectAsState()
   val supportedModes by viewModel.supportedHdrScreenModes.collectAsState()
-  val peakOverride by viewModel.hdrDisplayPeakNits.collectAsState()
-  val autoPeakNits = viewModel.hdrAutoDisplayPeakNits
-  var sliderPeakNits by
-    remember(peakOverride, autoPeakNits) {
-      mutableFloatStateOf((if (peakOverride > 0) peakOverride else autoPeakNits).toFloat())
-    }
 
   DraggablePanel(
     modifier = modifier,
@@ -82,10 +82,32 @@ fun HdrScreenOutputPanel(
       if (supportedModes.isEmpty()) {
         HdrPipelineUnavailableStatus()
       }
+      if (supportedModes.isNotEmpty()) {
+        val peak = preview.peakNits
+        val peakLabel = if (peak == null) stringResource(R.string.hdr_preview_default) else stringResource(R.string.hdr_preview_nits, peak)
+        Column {
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+              stringResource(R.string.hdr_preview_peak, peakLabel),
+              modifier = Modifier.weight(1f),
+              style = MaterialTheme.typography.titleSmall,
+            )
+            TextButton(onClick = { viewModel.previewHdr(preview.copy(peakNits = null)) }, enabled = peak != null) {
+              Text(stringResource(R.string.hdr_preview_reset))
+            }
+          }
+          Slider(
+            value = (peak ?: 250).toFloat(),
+            onValueChange = { viewModel.previewHdr(preview.copy(peakNits = it.roundToInt())) },
+            valueRange = 100f..1000f,
+          )
+        }
+      }
       // OFF is the default state controlled by the HDR toggle button, not shown here.
       Column(verticalArrangement = Arrangement.spacedBy(AppConnectedShapeTokens.spacing)) {
         HdrScreenMode.selectableModes.forEachIndexed { index, option ->
           HdrModeOption(
+            viewModel = viewModel,
             mode = option,
             selected = mode == option,
             enabled = option in supportedModes,
@@ -94,67 +116,7 @@ fun HdrScreenOutputPanel(
           )
         }
       }
-      HdrDisplayPeakSection(
-        peakOverride = peakOverride,
-        autoPeakNits = autoPeakNits,
-        sliderPeakNits = sliderPeakNits,
-        onSliderChange = { sliderPeakNits = it },
-        onSliderFinished = { viewModel.setHdrDisplayPeakNits(sliderPeakNits.roundToInt()) },
-        onAutoChange = { auto ->
-          viewModel.setHdrDisplayPeakNits(if (auto) 0 else sliderPeakNits.roundToInt())
-        },
-      )
     }
-  }
-}
-
-@Composable
-private fun HdrDisplayPeakSection(
-  peakOverride: Int,
-  autoPeakNits: Int,
-  sliderPeakNits: Float,
-  onSliderChange: (Float) -> Unit,
-  onSliderFinished: () -> Unit,
-  onAutoChange: (Boolean) -> Unit,
-  modifier: Modifier = Modifier,
-) {
-  val isAuto = peakOverride == 0
-  Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-    Row(
-      modifier = Modifier.fillMaxWidth(),
-      horizontalArrangement = Arrangement.SpaceBetween,
-      verticalAlignment = Alignment.CenterVertically,
-    ) {
-      Text(
-        text = stringResource(app.gyrolet.mpvrx.R.string.hdr_display_peak_title),
-        style = MaterialTheme.typography.titleMedium,
-        fontWeight = FontWeight.SemiBold,
-      )
-      Switch(checked = isAuto, onCheckedChange = onAutoChange)
-    }
-    Text(
-      text =
-        if (isAuto) {
-          stringResource(app.gyrolet.mpvrx.R.string.hdr_display_peak_auto, autoPeakNits)
-        } else {
-          stringResource(app.gyrolet.mpvrx.R.string.hdr_display_peak_value, sliderPeakNits.roundToInt())
-        },
-      style = MaterialTheme.typography.bodyMedium,
-    )
-    Text(
-      text = stringResource(app.gyrolet.mpvrx.R.string.hdr_display_peak_description),
-      style = MaterialTheme.typography.bodySmall,
-      color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-    AppSlider(
-      value = sliderPeakNits,
-      onValueChange = onSliderChange,
-      modifier = Modifier.fillMaxWidth(),
-      enabled = !isAuto,
-      valueRange = 200f..1000f,
-      steps = 15,
-      onValueChangeFinished = onSliderFinished,
-    )
   }
 }
 
@@ -217,6 +179,7 @@ private fun HdrPipelineUnavailableStatus(modifier: Modifier = Modifier) {
 
 @Composable
 private fun HdrModeOption(
+  viewModel: PlayerViewModel,
   mode: HdrScreenMode,
   selected: Boolean,
   enabled: Boolean,
@@ -261,33 +224,35 @@ private fun HdrModeOption(
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-      Box(
-        modifier =
-          Modifier
-            .size(42.dp)
-            .clip(CircleShape)
-            .background(
+      if (mode != HdrScreenMode.LINEAR || !selected) {
+        Box(
+          modifier =
+            Modifier
+              .size(42.dp)
+              .clip(CircleShape)
+              .background(
+                if (selected) {
+                  colors.primary.copy(alpha = 0.14f)
+                } else {
+                  colors.surfaceVariant.copy(alpha = 0.86f)
+                },
+              ),
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(
+            imageVector = if (mode == HdrScreenMode.OFF) Icons.RoundedFilled.HdrOff else Icons.RoundedFilled.HdrOn,
+            contentDescription = null,
+            modifier = Modifier.size(24.dp),
+            tint =
               if (selected) {
-                colors.primary.copy(alpha = 0.14f)
+                colors.primary
               } else {
-                colors.surfaceVariant.copy(alpha = 0.86f)
+                contentColor.copy(alpha = 0.78f)
               },
-            ),
-        contentAlignment = Alignment.Center,
-      ) {
-        Icon(
-          imageVector = if (mode == HdrScreenMode.OFF) Icons.RoundedFilled.HdrOff else Icons.RoundedFilled.HdrOn,
-          contentDescription = null,
-          modifier = Modifier.size(24.dp),
-          tint =
-            if (selected) {
-              colors.primary
-            } else {
-              contentColor.copy(alpha = 0.78f)
-            },
-        )
-      }
+          )
+        }
 
+      }
       Column(
         modifier = Modifier.weight(1f),
         verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -304,6 +269,36 @@ private fun HdrModeOption(
         )
       }
 
+      if (mode == HdrScreenMode.LINEAR && selected) {
+        val preview by viewModel.hdrPreview.collectAsState()
+        var expanded by remember { mutableStateOf(false) }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+          Box {
+            TextButton(enabled = enabled, onClick = { expanded = true }) {
+              Text(preview.algorithm.option + " ▾")
+            }
+            AppDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+              LinearToneMap.entries.forEachIndexed { index, algorithm ->
+                AppDropdownMenuItem(
+                  index = index,
+                  itemCount = LinearToneMap.entries.size,
+                  text = { Text(algorithm.option) },
+                  onClick = {
+                    expanded = false
+                    viewModel.previewHdr(preview.copy(algorithm = algorithm))
+                  },
+                )
+              }
+            }
+          }
+          Text(stringResource(R.string.hdr_preview_visualize), style = MaterialTheme.typography.labelSmall)
+          Switch(
+            checked = preview.visualize,
+            onCheckedChange = { viewModel.previewHdr(preview.copy(visualize = it)) },
+            enabled = enabled,
+          )
+        }
+      }
       RadioButton(
         selected = selected,
         onClick = onClick,

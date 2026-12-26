@@ -24,6 +24,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -41,6 +42,7 @@ import androidx.compose.foundation.layout.tappableElement
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -56,6 +58,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -222,7 +225,14 @@ open class MainActivity : AppCompatActivity() {
             !rendererNoticePreferences.getBoolean(NON_VULKAN_NOTICE_SHOWN, false),
         )
       }
-      val deviceSupportsVulkan = remember { VulkanCapabilities.isDeviceSupported(this@MainActivity) }
+      var deviceSupportsVulkan by remember { mutableStateOf<Boolean?>(null) }
+      LaunchedEffect(showRendererBuildNotice) {
+        if (showRendererBuildNotice && deviceSupportsVulkan == null) {
+          deviceSupportsVulkan = kotlinx.coroutines.withContext(Dispatchers.IO) {
+            VulkanCapabilities.isDeviceSupported(applicationContext)
+          }
+        }
+      }
 
       val isSystemInDarkTheme = isSystemInDarkTheme()
       val isDarkMode =
@@ -263,10 +273,7 @@ open class MainActivity : AppCompatActivity() {
           // Consuming it here lets nested Scaffolds/sheets avoid adding it twice.
           CompositionLocalProvider(LocalInAppMusicSheet provides musicSheet) {
             Surface(
-              modifier =
-                Modifier.fillMaxSize().windowInsetsPadding(
-                  WindowInsets.tappableElement.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
-                ),
+              modifier = Modifier.fillMaxSize(),
               color = Color.Transparent,
             ) {
               Navigator()
@@ -275,7 +282,7 @@ open class MainActivity : AppCompatActivity() {
           // Above the browser and outside its inset padding: the music player fills the window.
           InAppMusicPlayerSheet(musicSheet)
           RemotePairingPrompt()
-          if (showRendererBuildNotice) {
+          if (showRendererBuildNotice && deviceSupportsVulkan != null) {
             val acknowledgeNotice = {
               rendererNoticePreferences.edit().putBoolean(NON_VULKAN_NOTICE_SHOWN, true).apply()
               showRendererBuildNotice = false
@@ -286,7 +293,7 @@ open class MainActivity : AppCompatActivity() {
               text = {
                 Text(
                   getString(
-                    if (deviceSupportsVulkan) {
+                    if (deviceSupportsVulkan == true) {
                       R.string.renderer_build_notice_supported_device
                     } else {
                       R.string.renderer_build_notice_unsupported_device
@@ -378,11 +385,11 @@ open class MainActivity : AppCompatActivity() {
     // Fully transparent so the wallpaper is visible behind the status/navigation bars.
     enableEdgeToEdgeCompat(isDarkMode)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-      // In three-button navigation Android applies a contrast scrim behind the
-      // system buttons. Gesture navigation remains transparent where supported.
-      // Disabling enforcement unconditionally makes three-button controls hard
-      // to see against arbitrary artwork, wallpapers and expressive surfaces.
-      window.isNavigationBarContrastEnforced = true
+      // Keep the three-button navigation bar transparent so the app background
+      // and progressive navigation backdrop extend seamlessly behind the buttons,
+      // matching gesture navigation. Icon contrast is handled by
+      // enableEdgeToEdgeCompat(isDarkMode).
+      window.isNavigationBarContrastEnforced = false
     }
     // enableEdgeToEdge selects the supported cutout mode for this Android version.
     // Overriding it with SHORT_EDGES conflicts with Android 15's edge-to-edge policy.
@@ -570,6 +577,28 @@ open class MainActivity : AppCompatActivity() {
                   this@MainActivity.finish()
                 }
               },
+            )
+          }
+
+          // Soft readability gradient behind the 3-button navigation bar on sub-screens
+          // (MainScreen already renders ProgressiveNavigationBackdrop behind the pill navbar).
+          val tappableBottomPx = WindowInsets.tappableElement.getBottom(density)
+          if (!isMainScreen && tappableBottomPx > 0) {
+            val scrimColor = MaterialTheme.colorScheme.background
+            val navBarHeightDp = with(density) { tappableBottomPx.toDp() }
+            Box(
+              modifier =
+                Modifier
+                  .align(Alignment.BottomCenter)
+                  .fillMaxWidth()
+                  .height(navBarHeightDp + 36.dp)
+                  .background(
+                    Brush.verticalGradient(
+                      0f to Color.Transparent,
+                      0.50f to scrimColor.copy(alpha = 0.28f),
+                      1f to scrimColor.copy(alpha = 0.65f),
+                    ),
+                  ),
             )
           }
 

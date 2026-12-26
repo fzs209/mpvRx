@@ -71,7 +71,6 @@ import app.gyrolet.mpvrx.BuildConfig
 import app.gyrolet.mpvrx.R
 import app.gyrolet.mpvrx.domain.update.AppUpdateChannel
 import app.gyrolet.mpvrx.presentation.crash.CrashActivity.Companion.collectDeviceInfo
-import app.gyrolet.mpvrx.ui.components.IconSwitch
 import app.gyrolet.mpvrx.ui.components.themedSegmentedButtonColors
 import app.gyrolet.mpvrx.ui.icons.Icon
 import app.gyrolet.mpvrx.ui.icons.Icons
@@ -142,7 +141,7 @@ object AboutScreen : ScrollableSettingsScreen {
       Column(
         modifier =
           Modifier
-            .padding(paddingValues)
+            .settingsScaffoldPadding(paddingValues)
             .verticalScroll(settingsScrollState)
             .padding(settingsContentPadding()),
       ) {
@@ -511,69 +510,26 @@ object AboutScreen : ScrollableSettingsScreen {
             val isAutoUpdateEnabled by updateViewModel.isAutoUpdateEnabled.collectAsState()
             val isAutoInstallEnabled by updateViewModel.isAutoInstallEnabled.collectAsState()
             val updateChannel by updateViewModel.updateChannel.collectAsState()
-            Row(
-              modifier =
-                Modifier
-                  .fillMaxWidth()
-                  .settingsSearchTarget(R.string.ui_auto_check_for_updates)
-                  .clickable { updateViewModel.toggleAutoUpdate(!isAutoUpdateEnabled) }
-                  .padding(16.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-              Column(
-                modifier = Modifier.weight(1f),
-              ) {
-                Text(
-                  text =
-                    androidx.compose.ui.res.stringResource(
-                      app.gyrolet.mpvrx.R.string.ui_auto_check_for_updates,
-                    ),
-                  style = MaterialTheme.typography.titleMedium,
-                  fontWeight = FontWeight.SemiBold,
-                  color = cs.onSurface,
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                  text =
-                    androidx.compose.ui.res.stringResource(
-                      app.gyrolet.mpvrx.R.string.ui_check_on_startup,
-                    ),
-                  style = MaterialTheme.typography.bodyMedium,
-                  color = cs.outline,
-                )
-              }
-              IconSwitch(
-                checked = isAutoUpdateEnabled,
-                onCheckedChange = { updateViewModel.toggleAutoUpdate(it) },
+            SwitchPreference(
+              value = isAutoUpdateEnabled,
+              onValueChange = updateViewModel::toggleAutoUpdate,
+              title = { Text(stringResource(R.string.ui_auto_check_for_updates)) },
+              summary = { Text(stringResource(R.string.ui_check_on_startup)) },
+              modifier = Modifier.settingsSearchTarget(R.string.ui_auto_check_for_updates),
+            )
+
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+              PreferenceDivider()
+              SwitchPreference(
+                value = isAutoInstallEnabled,
+                onValueChange = updateViewModel::toggleAutoInstall,
+                title = { Text(stringResource(R.string.update_auto_install)) },
+                enabled = isAutoUpdateEnabled,
+                modifier = Modifier.settingsSearchTarget(R.string.update_auto_install),
               )
             }
 
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-              Row(
-                modifier =
-                  Modifier
-                    .fillMaxWidth()
-                    .settingsSearchTarget(R.string.update_auto_install)
-                    .clickable { updateViewModel.toggleAutoInstall(!isAutoInstallEnabled) }
-                    .padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-              ) {
-                Text(
-                  text = stringResource(R.string.update_auto_install),
-                  modifier = Modifier.weight(1f),
-                  style = MaterialTheme.typography.titleMedium,
-                  fontWeight = FontWeight.SemiBold,
-                  color = cs.onSurface,
-                )
-                IconSwitch(
-                  checked = isAutoInstallEnabled,
-                  onCheckedChange = { updateViewModel.toggleAutoInstall(it) },
-                )
-              }
-            }
-
+            PreferenceDivider()
             Column(
               modifier = Modifier.fillMaxWidth().settingsSearchTarget(R.string.ui_update_channel).padding(16.dp),
               verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -616,8 +572,15 @@ object AboutScreen : ScrollableSettingsScreen {
                 }
               }
             }
+            PreferenceDivider()
 
-            Column(modifier = Modifier.padding(16.dp)) {
+            Column(
+              modifier =
+                Modifier.padding(
+                  horizontal = SettingsLayout.rowHorizontalPadding,
+                  vertical = SettingsLayout.rowVerticalPadding,
+                ),
+            ) {
               Button(
                 onClick = { updateViewModel.checkForUpdate(manual = true) },
                 modifier = Modifier.fillMaxWidth().height(50.dp),

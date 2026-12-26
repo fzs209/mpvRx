@@ -61,7 +61,7 @@ val sideloadDistributions = setOf("standard", "noVulkan", "fongmi")
 // AGP cannot build an app bundle while ABI splits produce multiple APKs (issuetracker 402800800).
 val isBundleBuild =
   gradle.startParameter.taskNames.any { it.substringAfterLast(':').startsWith("bundle") }
-val releaseVersionCode = 308
+val releaseVersionCode = 309
 val versionCodeBandSize = 10_000
 val stableVersionCode = releaseVersionCode * versionCodeBandSize + (versionCodeBandSize - 1)
 // Experimental builds sit in the next band, ordered by commit count, so a stable release, an
@@ -104,7 +104,7 @@ android {
     targetSdk = 36
     // Stable occupies the top of its version band.
     versionCode = stableVersionCode
-    versionName = "3.4.0"
+    versionName = "3.5.0"
 
     vectorDrawables {
       useSupportLibrary = true
@@ -397,6 +397,7 @@ configurations.configureEach {
 }
 
 dependencies {
+  implementation("io.github.kyant0:taglib:1.0.6")
   implementation(libs.androidx.activity.compose)
   implementation(platform(libs.androidx.compose.bom))
   implementation(libs.androidx.ui)
@@ -479,7 +480,9 @@ dependencies {
   implementation(libs.lazycolumnscrollbar)
   implementation(libs.androidx.biometric)
   implementation(libs.telephoto.zoomable)
+  implementation(libs.haze.core)
   implementation(libs.haze.blur)
+  implementation(libs.haze.blur.material3)
   implementation(libs.kyant.backdrop)
   implementation(libs.kyant.shapes)
 

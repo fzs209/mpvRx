@@ -12,12 +12,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
@@ -28,6 +30,7 @@ import androidx.compose.material3.contentColorFor
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,6 +39,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -51,10 +55,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import app.gyrolet.mpvrx.R
-import app.gyrolet.mpvrx.ui.frosted.frostedEffectActive
-import app.gyrolet.mpvrx.ui.frosted.frostedGlass
+import app.gyrolet.mpvrx.presentation.crash.UiDiagnostics
+import app.gyrolet.mpvrx.ui.components.rememberPopupBlur
 import app.gyrolet.mpvrx.ui.icons.AppIcon
-import app.gyrolet.mpvrx.ui.liquidglass.LocalPlayerGlassSurfaceActive
 import app.gyrolet.mpvrx.ui.theme.AppMotion
 import app.gyrolet.mpvrx.ui.tv.TvSafeArea
 import app.gyrolet.mpvrx.ui.tv.isTelevision
@@ -231,6 +234,7 @@ internal fun ResponsiveBottomSheet(
   containerColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
   contentColor: Color = contentColorFor(containerColor),
   showDragHandle: Boolean = true,
+  overlayDragHandle: Boolean = false,
   title: String? = null,
   leadingIcon: AppIcon? = null,
   leadingContent: (@Composable () -> Unit)? = null,
@@ -250,35 +254,39 @@ internal fun ResponsiveBottomSheet(
       confirmValueChange = { it != SheetValue.Hidden || canDismiss },
     )
   val closeLabel = stringResource(R.string.ui_close)
-  val frosted = frostedEffectActive()
+  val popupBlur =
+    rememberPopupBlur(
+      containerColor,
+      shape,
+      enabled = sheetState.currentValue != SheetValue.Hidden || sheetState.targetValue != SheetValue.Hidden,
+    )
   ModalBottomSheet(
     onDismissRequest = { if (canDismiss) onDismiss() },
     modifier =
-      modifier
-        .semantics {
-          if (!title.isNullOrBlank()) paneTitle = title
-          if (dismissEnabled) {
-            dismiss(closeLabel) {
-              scope.launch {
-                sheetState.hide()
-                if (canDismiss && !sheetState.isVisible) onDismiss()
-              }
-              true
+      modifier.semantics {
+        if (!title.isNullOrBlank()) paneTitle = title
+        if (dismissEnabled) {
+          dismiss(closeLabel) {
+            scope.launch {
+              sheetState.hide()
+              if (canDismiss && !sheetState.isVisible) onDismiss()
             }
+            true
           }
         }
-        .then(if (frosted) Modifier.frostedGlass(shape, containerColor) else Modifier),
+      },
     sheetState = sheetState,
     sheetMaxWidth = window.maxWidth(),
     sheetGesturesEnabled = dismissEnabled,
     shape = shape,
-    containerColor = if (frosted) Color.Transparent else containerColor,
+    containerColor = popupBlur?.surfaceColor ?: containerColor,
     contentColor = contentColor,
     dragHandle = null,
     // Material consumes top insets based on its moving offset. Reserve the top in the
-    // height limit instead, so the entrance doesn't repeatedly resize the sheet.
+    // height limit instead, so the entrance doesn't repeatedly resize the sheet. Bottom
+    // insets pad the content below, so the sheet surface reaches the screen edge.
     contentWindowInsets = {
-      CenteredSheetInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+      CenteredSheetInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
     },
     properties =
       ModalBottomSheetProperties(
@@ -286,13 +294,21 @@ internal fun ResponsiveBottomSheet(
         shouldDismissOnClickOutside = dismissEnabled,
       ),
   ) {
-    // Rows inside (ExpandableCard & friends) lighten themselves on a frosted sheet.
-    CompositionLocalProvider(LocalPlayerGlassSurfaceActive provides frosted) {
-      ResponsiveSheetContent(
-        window = window,
-        reservedTopInsets = WindowInsets.safeDrawing,
-        modifier = if (window.television) Modifier.padding(vertical = TvSafeArea.Vertical) else Modifier,
-      ) { resize ->
+    ResponsiveSheetContent(
+      window = window,
+      reservedTopInsets = WindowInsets.safeDrawing,
+      modifier =
+        Modifier
+          .then(popupBlur?.modifier ?: Modifier)
+          .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
+          .then(if (window.television) Modifier.padding(vertical = TvSafeArea.Vertical) else Modifier),
+    ) { resize ->
+      val diagnosticSheetName = title ?: "BottomSheet"
+      DisposableEffect(diagnosticSheetName) {
+        UiDiagnostics.onSheetEntered(diagnosticSheetName)
+        onDispose { UiDiagnostics.onSheetExited(diagnosticSheetName) }
+      }
+      val handle: @Composable () -> Unit = {
         SheetOpeningHandle(
           resize = resize,
           showDragHandle = showDragHandle && !window.television && dismissEnabled,
@@ -303,6 +319,18 @@ internal fun ResponsiveBottomSheet(
               sheetState.targetValue == SheetValue.Expanded &&
               !sheetState.isAnimationRunning,
         )
+      }
+      if (overlayDragHandle && title == null) {
+        Box(modifier = Modifier.fillMaxWidth().weight(1f, fill = false)) {
+          Column(modifier = Modifier.fillMaxWidth()) {
+            content()
+          }
+          Box(modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(), contentAlignment = Alignment.Center) {
+            handle()
+          }
+        }
+      } else {
+        handle()
         if (title != null) {
           PlayerSheetHeader(
             title = title,
