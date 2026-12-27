@@ -543,6 +543,7 @@ class PlayerViewModel(
       "次回",
     )
 
+  private val providerChapters = MutableStateFlow<List<dev.vivvvek.seeker.Segment>>(emptyList())
   private val _skipSegments = MutableStateFlow<List<SkipSegment>>(emptyList())
   val skipSegments: StateFlow<List<SkipSegment>> = _skipSegments.asStateFlow()
 
@@ -1217,7 +1218,8 @@ class PlayerViewModel(
       playbackBookmarks,
       AudiobookPlayback.book,
       PlaybackSession.state,
-    ) { sourceChapters, bookmarks, book, state ->
+      providerChapters,
+    ) { sourceChapters, bookmarks, book, state, generated ->
       val item = state.currentItem
       val mediaId = bookmarkMediaId(item)
       val currentBook = book?.takeIf { it.book.id == item?.audiobook?.bookId }
@@ -1236,7 +1238,7 @@ class PlayerViewModel(
       val customStarts = customChapters.mapTo(hashSetOf()) { (it.start * 1000).toLong() }
       (
         customChapters +
-          sourceChapters
+          (sourceChapters + (if (item?.audiobook == null) generated else emptyList()))
             .distinctBy {
               (it.start * 1000).toLong()
             }.filter { (it.start * 1000).toLong() !in customStarts }
@@ -2507,6 +2509,8 @@ class PlayerViewModel(
     AudiobookPlayback.setTimer(null, localEnd)
   }
 
+  // A quick flick can finish before the playlist enters composition.
+  var playlistOpenedBySwipe = false
   val isPlaylistSwipeActive = MutableStateFlow(false)
   val playlistSwipeOffset = MutableStateFlow(0f)
   val panelShown = MutableStateFlow(Panels.None)
@@ -3443,6 +3447,7 @@ class PlayerViewModel(
         if (shownSheet == Sheets.Playlist) {
           refreshPlaylistItems(forceMetadata = true)
         } else {
+          playlistOpenedBySwipe = false
           playlistMetadataJob?.cancel()
         }
         if (_isAmbientEnabled.value && _ambientStyle.value != AmbientStyle.YouTube) {
@@ -3731,6 +3736,7 @@ class PlayerViewModel(
     chapterDerivedSegments = emptyList()
     introDbSegments = emptyList()
     skipSegmentsSnapshot = emptyList()
+    providerChapters.value = emptyList()
     _skipSegments.value = emptyList()
     _currentSkippableSegment.value = null
     _showSkipChipAuto.value = false
@@ -5354,6 +5360,7 @@ class PlayerViewModel(
       skippedSegments.clear()
       chapterDerivedSegments = emptyList()
       introDbSegments = emptyList()
+      providerChapters.value = emptyList()
       _skipSegments.value = emptyList()
       skipSegmentsSnapshot = emptyList()
       _currentSkippableSegment.value = null
@@ -5435,6 +5442,7 @@ class PlayerViewModel(
 
   private fun mergeSkipSegments() {
     val providerSegments = resolveIntroDbSegments()
+    providerChapters.value = buildProviderChapters(providerSegments, currentDurationSeconds())
     val endingTypes = setOf(SkipSegmentType.OUTRO, SkipSegmentType.CREDITS)
     val chapterFallbacks =
       chapterDerivedSegments.filter { chapter ->
@@ -7163,6 +7171,15 @@ class PlayerViewModel(
 
   // ==================== Video Aspect ====================
 
+  fun setDynamicCrop(enabled: Boolean) {
+    if (enabled) {
+      if (MpvConfigOverridePolicy.ownsAny(MpvConfigControlledFeatures.DYNAMIC_CROP)) return
+      if (_advancedZoomEnabled.value) setAdvancedZoomEnabled(false)
+      changeVideoAspect(VideoAspect.Fit, showUpdate = false)
+    }
+    playerPreferences.dynamicCrop.set(enabled)
+  }
+
   fun changeVideoAspect(
     aspect: VideoAspect,
     showUpdate: Boolean = true,
@@ -7214,6 +7231,7 @@ class PlayerViewModel(
     }
 
     // A selected preset replaces manual zoom and pan; internal reapplication preserves them.
+    if (resetZoom && playerPreferences.dynamicCrop.get()) playerPreferences.dynamicCrop.set(false)
     if (resetZoom) resetVideoZoom()
 
     // Update the state
@@ -7238,6 +7256,7 @@ class PlayerViewModel(
     PlaybackSession.setPropertyDouble("panscan", 0.0)
     PlaybackSession.setPropertyDouble("video-aspect-override", ratio)
     if (resetZoom) resetVideoZoom()
+    if (resetZoom && playerPreferences.dynamicCrop.get()) playerPreferences.dynamicCrop.set(false)
     playerPreferences.lastCustomAspectRatio.set(ratio.toFloat())
     _currentAspectRatio.value = ratio
     onAmbientGeometryChanged()
@@ -7247,6 +7266,7 @@ class PlayerViewModel(
   }
 
   fun setAdvancedZoomEnabled(enabled: Boolean) {
+    if (enabled) playerPreferences.dynamicCrop.set(false)
     _advancedZoomEnabled.value = enabled
     playerPreferences.advancedZoomEnabled.set(enabled)
     if (enabled) {
@@ -8694,7 +8714,7 @@ class PlayerViewModel(
       if (MpvConfigOverridePolicy.ownsAny(MpvConfigControlledFeatures.HDR_OUTPUT)) return@withVideoOutput false
       runCatching {
         val boostSdr = decoderPreferences.boostSdrToHdr.get()
-        // Init-time options are already applied by MPVView. Runtime transitions only need properties.
+        // MPVView applies startup HDR after native configuration; transitions use the same reversible option state.
         applyHdrScreenOutputProperties(resolvedMode, hdrToysDisplayPeakNits(appContext), boostSdr, _hdrPreview.value)
         applyHdrToysMode(resolvedMode)
         true
