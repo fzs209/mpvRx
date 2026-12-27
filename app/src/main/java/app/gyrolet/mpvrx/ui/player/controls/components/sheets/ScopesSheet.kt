@@ -15,11 +15,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilterChip
@@ -41,8 +41,8 @@ import androidx.compose.ui.unit.dp
 import app.gyrolet.mpvrx.R
 import app.gyrolet.mpvrx.presentation.components.PlayerSheet
 import app.gyrolet.mpvrx.presentation.components.PlayerSheetAction
+import app.gyrolet.mpvrx.presentation.components.TrackShape
 import app.gyrolet.mpvrx.ui.components.IconSwitch
-import app.gyrolet.mpvrx.ui.components.themedSegmentedButtonColors
 import app.gyrolet.mpvrx.ui.icons.Icons
 import app.gyrolet.mpvrx.ui.player.PlayerViewModel
 import app.gyrolet.mpvrx.ui.player.TrackNode
@@ -51,6 +51,7 @@ import app.gyrolet.mpvrx.ui.player.scopes.VideoScopeMode
 import app.gyrolet.mpvrx.ui.theme.spacing
 import kotlinx.collections.immutable.ImmutableList
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ScopesSheet(
   viewModel: PlayerViewModel,
@@ -64,7 +65,8 @@ fun ScopesSheet(
   val tabs = MediaScopeTab.entries
 
   PlayerSheet(
-    onDismissRequest,
+    overlayCloseButton = false,
+    onDismissRequest = onDismissRequest,
     title = stringResource(R.string.scopes_title),
     actions = {
       PlayerSheetAction(Icons.RoundedFilled.ZoomOutMap, stringResource(R.string.scopes_expand), {
@@ -87,8 +89,8 @@ fun ScopesSheet(
           SegmentedButton(
             selected = state.tab == tab,
             onClick = { viewModel.setMediaScopeTab(tab) },
-            shape = SegmentedButtonDefaults.itemShape(index, tabs.size),
-            colors = themedSegmentedButtonColors(),
+            shape = SegmentedButtonDefaults.itemShape(index, tabs.size, TrackShape),
+            colors = playbackSegmentColors(),
             label = {
               Text(
                 stringResource(
@@ -131,12 +133,14 @@ fun ScopesSheet(
             style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.primary,
           )
-          Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+          FlowRow(
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.smaller),
+            verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.smaller),
           ) {
             audioTracks.forEach { track ->
               FilterChip(
+                shape = TrackShape,
                 selected = track.isSelected,
                 onClick = {
                   onSelectAudio(track)
@@ -170,8 +174,8 @@ fun ScopesSheet(
               SegmentedButton(
                 selected = state.videoMode == mode,
                 onClick = { viewModel.setVideoScopeMode(mode) },
-                shape = SegmentedButtonDefaults.itemShape(index, modes.size),
-                colors = themedSegmentedButtonColors(),
+                shape = SegmentedButtonDefaults.itemShape(index, modes.size, TrackShape),
+                colors = playbackSegmentColors(),
                 label = {
                   Text(
                     stringResource(
@@ -224,6 +228,7 @@ fun ScopesSheet(
   }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ScopeOptionRow(
   label: String,
@@ -232,15 +237,16 @@ private fun ScopeOptionRow(
   valueLabel: (Int) -> String,
   onSelect: (Int) -> Unit,
 ) {
-  Row(
-    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-    horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.smaller),
-    verticalAlignment = Alignment.CenterVertically,
-  ) {
+  Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.smaller)) {
     Text(label, style = MaterialTheme.typography.labelLarge)
-    Spacer(Modifier.width(2.dp))
+    FlowRow(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.smaller),
+      verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.smaller),
+    ) {
     values.forEach { value ->
       FilterChip(
+        shape = TrackShape,
         selected = selected == value,
         onClick = { onSelect(value) },
         label = { Text(valueLabel(value)) },
@@ -251,6 +257,7 @@ private fun ScopeOptionRow(
             selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
           ),
       )
+    }
     }
   }
 }

@@ -11,15 +11,15 @@ package app.gyrolet.mpvrx.ui.player.controls.components.panels
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import app.gyrolet.mpvrx.R
-import app.gyrolet.mpvrx.ui.theme.AppConnectedShapeTokens
-import app.gyrolet.mpvrx.ui.theme.ConnectedLayout
-import app.gyrolet.mpvrx.ui.theme.rememberConnectedShape
+import app.gyrolet.mpvrx.presentation.components.TrackShape
 import app.gyrolet.mpvrx.ui.theme.spacing
 
 @Composable
@@ -27,22 +27,23 @@ fun VideoSettingsPanel(
   onDismissRequest: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  DraggablePanel(
+  PlaybackPanel(
+    onDismissRequest = onDismissRequest,
     modifier = modifier,
     header = {
-      DraggablePanelHeader(
+      PlaybackPanelHeader(
         title = stringResource(R.string.player_sheets_video_settings_title),
         onDismissRequest = onDismissRequest,
       )
     },
   ) {
     Column(
-      Modifier.padding(MaterialTheme.spacing.medium),
-      verticalArrangement = Arrangement.spacedBy(AppConnectedShapeTokens.spacing),
+      Modifier.fillMaxWidth().padding(MaterialTheme.spacing.medium),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-      VideoSettingsFilterPresetsCard(shape = rememberConnectedShape(0, 3, ConnectedLayout.Vertical))
-      VideoSettingsFiltersCard(shape = rememberConnectedShape(1, 3, ConnectedLayout.Vertical))
-      VideoSettingsDebandCard(shape = rememberConnectedShape(2, 3, ConnectedLayout.Vertical))
+      VideoSettingsFilterPresetsCard(modifier = Modifier.fillMaxWidth(), shape = TrackShape)
+      VideoSettingsFiltersCard(modifier = Modifier.fillMaxWidth(), shape = TrackShape)
+      VideoSettingsDebandCard(modifier = Modifier.fillMaxWidth(), shape = TrackShape)
     }
   }
 }

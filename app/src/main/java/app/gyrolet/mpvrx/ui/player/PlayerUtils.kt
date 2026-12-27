@@ -139,7 +139,6 @@ private fun Uri.tryMediaStoreQuery(context: Context): String? {
               ?.takeIf { path ->
                 path.isNotBlank() && File(path).canRead()
               }?.also {
-                Log.d(TAG, "Resolved via MediaStore: $it")
                 cacheResolvedPath(this, it)
               }
           } else {

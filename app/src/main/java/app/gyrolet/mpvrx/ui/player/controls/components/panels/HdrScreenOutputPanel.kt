@@ -11,7 +11,6 @@ package app.gyrolet.mpvrx.ui.player.controls.components.panels
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,13 +18,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -37,22 +36,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.gyrolet.mpvrx.R
 import app.gyrolet.mpvrx.presentation.components.AppDropdownMenu
 import app.gyrolet.mpvrx.presentation.components.AppDropdownMenuItem
+import app.gyrolet.mpvrx.presentation.components.TrackShape
 import app.gyrolet.mpvrx.ui.icons.Icon
 import app.gyrolet.mpvrx.ui.icons.Icons
 import app.gyrolet.mpvrx.ui.player.HdrScreenMode
 import app.gyrolet.mpvrx.ui.player.LinearToneMap
 import app.gyrolet.mpvrx.ui.player.PlayerViewModel
-import app.gyrolet.mpvrx.ui.theme.AppConnectedShapeTokens
-import app.gyrolet.mpvrx.ui.theme.AppShapeScale
-import app.gyrolet.mpvrx.ui.theme.ConnectedLayout
-import app.gyrolet.mpvrx.ui.theme.rememberConnectedShape
 import app.gyrolet.mpvrx.ui.theme.spacing
 import kotlin.math.roundToInt
 
@@ -66,10 +62,11 @@ fun HdrScreenOutputPanel(
   val preview by viewModel.hdrPreview.collectAsState()
   val supportedModes by viewModel.supportedHdrScreenModes.collectAsState()
 
-  DraggablePanel(
+  PlaybackPanel(
+    onDismissRequest = onDismissRequest,
     modifier = modifier,
     header = {
-      DraggablePanelHeader(
+      PlaybackPanelHeader(
         title = stringResource(app.gyrolet.mpvrx.R.string.ui_hdr_output),
         onDismissRequest = onDismissRequest,
       )
@@ -104,15 +101,14 @@ fun HdrScreenOutputPanel(
         }
       }
       // OFF is the default state controlled by the HDR toggle button, not shown here.
-      Column(verticalArrangement = Arrangement.spacedBy(AppConnectedShapeTokens.spacing)) {
-        HdrScreenMode.selectableModes.forEachIndexed { index, option ->
+      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        HdrScreenMode.selectableModes.forEach { option ->
           HdrModeOption(
             viewModel = viewModel,
             mode = option,
             selected = mode == option,
             enabled = option in supportedModes,
             onClick = { viewModel.setHdrScreenMode(option) },
-            shape = rememberConnectedShape(index, HdrScreenMode.selectableModes.size, ConnectedLayout.Vertical),
           )
         }
       }
@@ -128,7 +124,7 @@ private fun HdrPipelineUnavailableStatus(modifier: Modifier = Modifier) {
 
   Surface(
     modifier = modifier.fillMaxWidth(),
-    shape = AppShapeScale.largeIncreased,
+    shape = TrackShape,
     color = containerColor,
     contentColor = contentColor,
     border = BorderStroke(1.dp, contentColor.copy(alpha = 0.16f)),
@@ -184,37 +180,26 @@ private fun HdrModeOption(
   selected: Boolean,
   enabled: Boolean,
   onClick: () -> Unit,
-  shape: Shape,
   modifier: Modifier = Modifier,
 ) {
   val colors = MaterialTheme.colorScheme
-  val containerColor =
-    when {
-      selected -> colors.primaryContainer.copy(alpha = 0.78f)
-      else -> colors.surfaceContainerHigh.copy(alpha = 0.9f)
-    }
-  val contentColor =
-    when {
-      !enabled -> colors.onSurface.copy(alpha = 0.38f)
-      selected -> colors.onPrimaryContainer
-      else -> colors.onSurface
-    }
-  val borderColor =
-    when {
-      selected -> colors.primary.copy(alpha = 0.45f)
-      else -> colors.outlineVariant.copy(alpha = 0.28f)
-    }
+  val shape = TrackShape
+  val containerColor = if (selected) colors.primary else colors.onSurface.copy(alpha = 0.06f)
+  val contentColor = when {
+    !enabled -> colors.onSurface.copy(alpha = 0.38f)
+    selected -> colors.onPrimary
+    else -> colors.onSurface
+  }
 
   Surface(
     modifier =
       modifier
         .fillMaxWidth()
         .clip(shape)
-        .clickable(enabled = enabled, onClick = onClick),
+        .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick),
     shape = shape,
     color = containerColor,
     contentColor = contentColor,
-    border = BorderStroke(1.dp, borderColor),
   ) {
     Row(
       modifier =
@@ -224,35 +209,6 @@ private fun HdrModeOption(
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-      if (mode != HdrScreenMode.LINEAR || !selected) {
-        Box(
-          modifier =
-            Modifier
-              .size(42.dp)
-              .clip(CircleShape)
-              .background(
-                if (selected) {
-                  colors.primary.copy(alpha = 0.14f)
-                } else {
-                  colors.surfaceVariant.copy(alpha = 0.86f)
-                },
-              ),
-          contentAlignment = Alignment.Center,
-        ) {
-          Icon(
-            imageVector = if (mode == HdrScreenMode.OFF) Icons.RoundedFilled.HdrOff else Icons.RoundedFilled.HdrOn,
-            contentDescription = null,
-            modifier = Modifier.size(24.dp),
-            tint =
-              if (selected) {
-                colors.primary
-              } else {
-                contentColor.copy(alpha = 0.78f)
-              },
-          )
-        }
-
-      }
       Column(
         modifier = Modifier.weight(1f),
         verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -274,7 +230,11 @@ private fun HdrModeOption(
         var expanded by remember { mutableStateOf(false) }
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
           Box {
-            TextButton(enabled = enabled, onClick = { expanded = true }) {
+            TextButton(
+              enabled = enabled,
+              colors = ButtonDefaults.textButtonColors(contentColor = contentColor, containerColor = contentColor.copy(alpha = 0.09f)),
+              onClick = { expanded = true },
+            ) {
               Text(preview.algorithm.option + " ▾")
             }
             AppDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
@@ -291,19 +251,11 @@ private fun HdrModeOption(
               }
             }
           }
-          Text(stringResource(R.string.hdr_preview_visualize), style = MaterialTheme.typography.labelSmall)
-          Switch(
-            checked = preview.visualize,
-            onCheckedChange = { viewModel.previewHdr(preview.copy(visualize = it)) },
-            enabled = enabled,
-          )
         }
       }
-      RadioButton(
-        selected = selected,
-        onClick = onClick,
-        enabled = enabled,
-      )
+      if (selected) {
+        Icon(Icons.RoundedFilled.Check, contentDescription = null, tint = contentColor, modifier = Modifier.size(20.dp))
+      }
     }
   }
 }

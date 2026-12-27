@@ -2258,6 +2258,11 @@ class PlayerViewModel(
       filterList.add(customAf)
     }
 
+    // Detect quiet passages before compression or normalization raises their level.
+    if (audioPreferences.skipSilence.get() && !customAf.contains("skipsilence")) {
+      filterList.add("skipsilence")
+    }
+
     // 2. Dynamic Range Compression (DRC)
     if (audioPreferences.drcEnabled.get()) {
       filterList.add("lavfi=[acompressor=threshold=-20dB:ratio=4:attack=5:release=50:makeup=2]")
@@ -3303,9 +3308,10 @@ class PlayerViewModel(
     viewModelScope.launch(playbackStateDispatcher) {
       combine(
         audioPreferences.volumeNormalization.changes(),
+        audioPreferences.skipSilence.changes(),
         audioPreferences.drcEnabled.changes(),
         audioPreferences.audioChannels.changes(),
-      ) { _, _, _ -> }
+      ) { _, _, _, _ -> }
         // Re-sending the unchanged filter chain to a playing core rebuilds it and audibly hiccups.
         .drop(if (hostedInBrowser) 1 else 0)
         .collect {
@@ -7276,7 +7282,7 @@ class PlayerViewModel(
   fun resetAdvancedZoom() {
     setVideoScaleX(1f)
     setVideoScaleY(1f)
-    resetVideoPan()
+    resetVideoZoom()
   }
 
   /** Re-applies the advanced-zoom scales to mpv, or the neutral 1.0 when disabled. */
@@ -8585,7 +8591,7 @@ class PlayerViewModel(
   }
 
   // Panel experiments are scoped to this player and never written to preferences.
-  private val _hdrPreview = MutableStateFlow(HdrPreview())
+  private val _hdrPreview = MutableStateFlow(HdrPreview(algorithm = decoderPreferences.linearToneMap.get()))
   internal val hdrPreview = _hdrPreview.asStateFlow()
   private val hdrPreviewRequests = Channel<Unit>(Channel.CONFLATED)
   private val hdrPreviewWorker by lazy {
@@ -8610,6 +8616,7 @@ class PlayerViewModel(
 
   internal fun previewHdr(value: HdrPreview) {
     if (_hdrPreview.value == value || MpvConfigOverridePolicy.ownsAny(MpvConfigControlledFeatures.HDR_OUTPUT)) return
+    if (_hdrPreview.value.algorithm != value.algorithm) decoderPreferences.linearToneMap.set(value.algorithm)
     _hdrPreview.value = value
     hdrPreviewWorker.start()
     hdrPreviewRequests.trySend(Unit)

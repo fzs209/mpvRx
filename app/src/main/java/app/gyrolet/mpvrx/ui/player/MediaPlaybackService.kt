@@ -127,8 +127,6 @@ class MediaPlaybackService :
   companion object {
     private const val TAG = "MediaPlaybackService"
 
-    // Final state saves must outlive serviceScope, which is cancelled during teardown.
-    private val persistenceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private const val NOTIFICATION_ID = 1
 
     // mpv-android's minimum-importance background playback channel.
@@ -1239,10 +1237,14 @@ class MediaPlaybackService :
     }
     val saved =
       try {
+        PlaybackStateWriteCoordinator.shared.awaitPending(item.stableId)
         playbackStateRepository.getVideoDataByTitle(item.stableId)
           ?: PlaybackIdentity.forUri(item.originalUri)
             .takeUnless { it == item.stableId }
-            ?.let { playbackStateRepository.getVideoDataByTitle(it) }
+            ?.let {
+              PlaybackStateWriteCoordinator.shared.awaitPending(it)
+              playbackStateRepository.getVideoDataByTitle(it)
+            }
       } catch (error: SQLException) {
         Log.w(TAG, "Could not read the popup video's saved position", error)
         return null
@@ -2062,6 +2064,12 @@ class MediaPlaybackService :
       }
     }
     handledEofGeneration = expectedGeneration
+    if (!naturalEnd) {
+      PlaybackSession.markPlaybackCompleted(expectedGeneration)
+      // Capture while the completed generation is still loaded. An async forced save
+      // after advancing could miss it once load() replaces the native timeline.
+      savePlaybackStateNow()
+    }
     if (PlaybackSession.handleSleepTimerEndOfSong(expectedGeneration)) return
     if (AudiobookPlayback.handleEndOfFile()) return
     val queueState = PlaybackSession.queue.value
@@ -2411,9 +2419,9 @@ class MediaPlaybackService :
 
   private fun sanitizedPositionMs(): Long {
     // Queue selection publishes the incoming title before native loadfile replaces the old file.
-    // Never put the outgoing position (or a cached position) under the incoming notification.
+    // Only a position scoped to the loaded generation belongs in the incoming notification.
     currentPositionSeconds =
-      PlaybackSession.readLoadedPlaybackState(mediaIdentifier) { position, _, _ -> position } ?: 0.0
+      PlaybackSession.cachedLoadedPositionSeconds(mediaIdentifier) ?: 0.0
     val seconds = currentPositionSeconds.takeIf { it.isFinite() && it > 0.0 } ?: return 0L
     return (seconds * 1000.0)
       .coerceAtMost(Long.MAX_VALUE.toDouble())
@@ -3069,13 +3077,7 @@ class MediaPlaybackService :
     val snapshot = capturePlaybackStateSnapshot(identifier, oldState = null) ?: return
 
     playbackStateSaveJob?.cancel()
-    persistenceScope.launch {
-      runCatching {
-        persistPlaybackState(identifier, snapshot)
-      }.onFailure { error ->
-        Log.e(TAG, "Error force-saving playback state", error)
-      }
-    }
+    enqueuePlaybackState(identifier, snapshot)
   }
 
   private fun savePlaybackStateBeforeTaskRemoval() {
@@ -3094,27 +3096,36 @@ class MediaPlaybackService :
     identifier: String,
     capturedSnapshot: PlaybackStateSnapshot,
   ) {
-    if (identifier.isBlank() || capturedSnapshot.mediaIdentifier != identifier) return
+    enqueuePlaybackState(identifier, capturedSnapshot)?.join()
+  }
 
-    runCatching {
-      val oldState = playbackStateRepository.getVideoDataByTitle(identifier)
-      val snapshot =
-        if (capturedSnapshot.externalSubtitles.isBlank() && !oldState?.externalSubtitles.isNullOrBlank()) {
-          capturedSnapshot.copy(externalSubtitles = oldState.externalSubtitles.orEmpty())
-        } else {
-          capturedSnapshot
-        }
-      val playbackState =
-        PlaybackStatePersistence.buildEntity(
-          oldState = oldState,
-          snapshot = snapshot,
-          savePositionOnQuit = playerPreferences.savePositionOnQuit.get(),
-          watchedThreshold = browserPreferences.watchedThreshold.get(),
-        )
-      playbackStateRepository.upsert(playbackState)
-      PlaybackStateEvents.notifyChanged(identifier)
-    }.onFailure { error ->
-      Log.e(TAG, "Error saving playback state from service", error)
+  private fun enqueuePlaybackState(
+    identifier: String,
+    capturedSnapshot: PlaybackStateSnapshot,
+  ): Job? {
+    if (identifier.isBlank() || capturedSnapshot.mediaIdentifier != identifier) return null
+
+    return PlaybackStateWriteCoordinator.shared.enqueue(capturedSnapshot) {
+      runCatching {
+        val oldState = playbackStateRepository.getVideoDataByTitle(identifier)
+        val snapshot =
+          if (capturedSnapshot.externalSubtitles.isBlank() && !oldState?.externalSubtitles.isNullOrBlank()) {
+            capturedSnapshot.copy(externalSubtitles = oldState.externalSubtitles.orEmpty())
+          } else {
+            capturedSnapshot
+          }
+        val playbackState =
+          PlaybackStatePersistence.buildEntity(
+            oldState = oldState,
+            snapshot = snapshot,
+            savePositionOnQuit = playerPreferences.savePositionOnQuit.get(),
+            watchedThreshold = browserPreferences.watchedThreshold.get(),
+          )
+        playbackStateRepository.upsert(playbackState)
+        PlaybackStateEvents.notifyChanged(identifier)
+      }.onFailure { error ->
+        Log.e(TAG, "Error saving playback state from service", error)
+      }
     }
   }
 
@@ -3128,13 +3139,14 @@ class MediaPlaybackService :
   ): PlaybackStateSnapshot? {
     if (identifier.isBlank()) return null
 
-    return PlaybackSession.readLoadedPlaybackState(identifier) { position, duration, item ->
+    return PlaybackSession.readLoadedPlaybackState(identifier) { position, duration, item, reachedEnd ->
       val sessionManualSubtitles = captureSessionManualSubtitleSelection(identifier)
       PlaybackStateSnapshot(
         mediaIdentifier = identifier,
         mediaTitle = mediaTitle.ifBlank { identifier },
         currentPosition = position.toInt(),
         duration = duration.toInt(),
+        reachedEnd = reachedEnd,
         isPositionRestorePending =
           PlaybackSession.isPositionRestorePending(PlaybackSession.state.value.activeGeneration),
         isLive = PlaybackSession.isLiveMedia(),

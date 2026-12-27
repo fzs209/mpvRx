@@ -150,7 +150,6 @@ import `is`.xyz.mpv.MPVNode
 import `is`.xyz.mpv.Utils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -505,8 +504,6 @@ class PlayerActivity :
   private var mpvInitialized = false // Track MPV initialization state
   private var viewModelHostAttached = false
   private var torrentPickerHandoff = false
-  private var savePlaybackStateJob: Job? = null // Track ongoing save job
-  private var lastImmediatePlaybackStateSnapshot: PlaybackStateSnapshot? = null
   private var wasPlayingBeforePause = false // Track if video was playing before pause
   private var resumeAfterUnlockJob: Job? = null
   private var rendererAfterUnlockJob: Job? = null
@@ -2221,7 +2218,7 @@ class PlayerActivity :
         ownsPlaybackSession &&
         !scriptRuntimeRestartPending
       ) {
-        saveVideoPlaybackState(fileName, immediate = true)
+        saveVideoPlaybackState(fileName)
       }
       if (playbackWasInitialized && ownsPlaybackSession && !keepBackgroundPlaybackAlive) {
         reportJellyfinStop()
@@ -2506,7 +2503,7 @@ class PlayerActivity :
         restoreSystemUI()
       }
 
-      saveVideoPlaybackState(fileName, immediate = true)
+      saveVideoPlaybackState(fileName)
       startBackgroundOnPause()
     }.onFailure { e ->
       Log.e(TAG, "Error during onPause", e)
@@ -2766,7 +2763,7 @@ class PlayerActivity :
         // silenceAudioOnClose() uses on close; viewModel.pause() still runs for its syncplay
         // update and audio-focus abandon, and setting pause again is idempotent.
         PlaybackSession.setPropertyBoolean("pause", true)
-        saveVideoPlaybackState(fileName, immediate = true)
+        saveVideoPlaybackState(fileName)
         viewModel.pause()
       } else if (!isBackgroundPlaybackSessionActive && (isUserFinishing || isFinishing)) {
         viewModel.pause()
@@ -4315,7 +4312,7 @@ class PlayerActivity :
       return false
     }
     val nextIntent = replacementIntent?.let(::Intent) ?: currentPlaybackIntentForScriptReload() ?: return false
-    saveVideoPlaybackState(fileName, immediate = true)
+    saveVideoPlaybackState(fileName)
     if (!beginMediaRequest()) return false
     mediaLoadJob?.cancel()
     cancelPlaybackLoadRecovery()
@@ -4804,7 +4801,7 @@ class PlayerActivity :
    * @param intent The intent containing the file URI
    * @return The resolved file path, or null if not found
    */
-  private fun parsePathFromIntent(intent: Intent): String? =
+  private fun parsePathFromIntent(intent: Intent, deferContentOpen: Boolean = false): String? =
     intent
       .getStringExtra("local_media_path")
       ?.takeIf { path -> File(path).canRead() }
@@ -4812,8 +4809,8 @@ class PlayerActivity :
         // A value returned here is retained in PlaybackItem. Never detach an fd at this stage:
         // fd:// handles are consumed by their first mpv load and cannot survive replay/reopen.
         // PlaybackSession opens one fresh descriptor immediately before every actual load.
-        Intent.ACTION_VIEW -> intent.data?.resolveUri(this, allowFdFallback = false)
-        Intent.ACTION_SEND -> parsePathFromSendIntent(intent)
+        Intent.ACTION_VIEW -> intent.data?.resolvePlaybackIntentUri(deferContentOpen)
+        Intent.ACTION_SEND -> parsePathFromSendIntent(intent, deferContentOpen)
         else -> intent.getStringExtra("uri")
       }
 
@@ -4825,7 +4822,7 @@ class PlayerActivity :
    * @param intent The SEND intent
    * @return The resolved file path, or null if not found
    */
-  private fun parsePathFromSendIntent(intent: Intent): String? =
+  private fun parsePathFromSendIntent(intent: Intent, deferContentOpen: Boolean): String? =
     if (intent.hasExtra(Intent.EXTRA_STREAM)) {
       val uri =
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
@@ -4834,10 +4831,14 @@ class PlayerActivity :
           @Suppress("DEPRECATION")
           intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
         }
-      uri?.resolveUri(this@PlayerActivity, allowFdFallback = false)
+      uri?.resolvePlaybackIntentUri(deferContentOpen)
     } else {
-      extractSharedTextUri(intent)?.resolveUri(this, allowFdFallback = false)
+      extractSharedTextUri(intent)?.resolvePlaybackIntentUri(deferContentOpen)
     }
+
+  private fun Uri.resolvePlaybackIntentUri(deferContentOpen: Boolean): String? =
+    if (deferContentOpen && scheme == "content") toString()
+    else resolveUri(this@PlayerActivity, allowFdFallback = false)
 
   private fun extractSharedTextUri(intent: Intent): Uri? =
     intent
@@ -5119,19 +5120,16 @@ class PlayerActivity :
       ?.takeIf { source -> isTorrentSource(source, intent.type) }
       ?.let { return it }
 
-    val uri = parsePathFromIntent(intent)
+    val uri = parsePathFromIntent(intent, deferContentOpen = true)
     if (uri == null) {
       Log.e(TAG, "Unable to resolve playable media URI: ${extractUriFromIntent(intent)}")
       viewModel.onVideoLoadCompleted()
       viewModel.showToast(getString(R.string.toast_playback_load_failed))
       return null
     }
-    return if (uri.startsWith("content://")) {
-      // Preserve a reusable queue URI; never store a one-shot file descriptor.
-      uri.toUri().openContentFd(this, allowFdFallback = false) ?: uri
-    } else {
-      uri
-    }
+    // PlaybackSession opens content URIs on the playback worker. Keep the reusable
+    // URI here so an app launch never waits for the document provider on main.
+    return uri
   }
 
   /**
@@ -5273,8 +5271,10 @@ class PlayerActivity :
       scheduleEofValidationRetry(PlaybackSession.state.value.generation)
       return
     }
-    if (fileName.isNotBlank()) saveVideoPlaybackState(fileName, immediate = true)
-    eofHandledGeneration = PlaybackSession.state.value.generation
+    val generation = PlaybackSession.state.value.generation
+    PlaybackSession.markPlaybackCompleted(generation)
+    if (fileName.isNotBlank()) saveVideoPlaybackState(fileName)
+    eofHandledGeneration = generation
 
     if (PlaybackSession.handleSleepTimerEndOfSong(PlaybackSession.state.value.generation)) return
     val isAudiobook =
@@ -6074,31 +6074,14 @@ class PlayerActivity :
    * Saves the current playback state to the database.
    *
    * Captures MPV state synchronously, then persists on a background dispatcher.
-   * This avoids shutdown races with MPV destruction and collapses duplicate writes.
+   * The shared writer orders saves from both owners and outlives this Activity.
    *
    * @param mediaTitle The title of the media being played
    */
-  @OptIn(DelicateCoroutinesApi::class)
-  private fun saveVideoPlaybackState(
-    mediaTitle: String,
-    immediate: Boolean = false,
-  ) {
+  private fun saveVideoPlaybackState(mediaTitle: String) {
     val snapshot = capturePlaybackStateSnapshot(mediaTitle) ?: return
-    if (immediate && snapshot == lastImmediatePlaybackStateSnapshot) {
-      Log.d(TAG, "Skipping duplicate immediate playback-state save for: ${snapshot.mediaTitle}")
-      return
-    }
-    if (immediate) lastImmediatePlaybackStateSnapshot = snapshot
-
-    // Cancel any previous pending save operation
-    savePlaybackStateJob?.cancel()
-
-    val saveBlock: suspend kotlinx.coroutines.CoroutineScope.() -> Unit = {
+    PlaybackStateWriteCoordinator.shared.enqueue(snapshot) {
       runCatching {
-        if (!immediate) {
-          delay(250)
-        }
-
         val oldState = playbackStateRepository.getVideoDataByTitle(snapshot.mediaIdentifier)
         Log.d(TAG, "Saving playback state for: ${snapshot.mediaTitle} (identifier: ${snapshot.mediaIdentifier})")
 
@@ -6112,18 +6095,8 @@ class PlayerActivity :
         playbackStateRepository.upsert(playbackState)
         PlaybackStateEvents.notifyChanged(snapshot.mediaIdentifier)
       }.onFailure { e ->
-        if (immediate && lastImmediatePlaybackStateSnapshot == snapshot) {
-          lastImmediatePlaybackStateSnapshot = null
-        }
         Log.e(TAG, "Error saving playback state", e)
       }
-    }
-
-    if (immediate) {
-      lifecycleScope.launch(Dispatchers.IO + kotlinx.coroutines.NonCancellable, block = saveBlock)
-    } else {
-      // Launch new save job and track it
-      savePlaybackStateJob = lifecycleScope.launch(Dispatchers.IO, block = saveBlock)
     }
   }
 
@@ -6162,13 +6135,14 @@ class PlayerActivity :
     val saveIdentifier = activeSaveMediaIdentifier.ifBlank { mediaIdentifier }
     if (saveIdentifier.isBlank()) return null
 
-    return PlaybackSession.readLoadedPlaybackState(saveIdentifier) { position, duration, item ->
+    return PlaybackSession.readLoadedPlaybackState(saveIdentifier) { position, duration, item, reachedEnd ->
       val sessionManualSubtitles = captureSessionManualSubtitleSelection(saveIdentifier)
       PlaybackStateSnapshot(
         mediaIdentifier = saveIdentifier,
         mediaTitle = mediaTitle,
         currentPosition = position.toInt(),
         duration = duration.toInt(),
+        reachedEnd = reachedEnd,
         isPositionRestorePending =
           PlaybackSession.isPositionRestorePending(PlaybackSession.state.value.activeGeneration),
         isLive = PlaybackSession.isLiveMedia(),
@@ -6244,6 +6218,7 @@ class PlayerActivity :
     identifier: String,
     legacyIdentifier: String?,
   ): PlaybackStateEntity? {
+    PlaybackStateWriteCoordinator.shared.awaitPending(identifier)
     var state = playbackStateRepository.getVideoDataByTitle(identifier)
     if (state != null) return state
 
@@ -6254,7 +6229,10 @@ class PlayerActivity :
     val legacyState =
       legacyKey
         ?.takeIf { isCollisionResistant }
-        ?.let { playbackStateRepository.getVideoDataByTitle(it) }
+        ?.let {
+          PlaybackStateWriteCoordinator.shared.awaitPending(it)
+          playbackStateRepository.getVideoDataByTitle(it)
+        }
     if (legacyState != null) {
       state = legacyState.copy(mediaTitle = identifier)
       playbackStateRepository.upsert(state)
@@ -8930,13 +8908,13 @@ class PlayerActivity :
     // Save current video's playback state before switching
     if (saveCurrentPlaybackState && fileName.isNotBlank()) {
       // A later lifecycle save for the incoming item must not cancel this outgoing-item write.
-      saveVideoPlaybackState(fileName, immediate = true)
+      saveVideoPlaybackState(fileName)
       reportJellyfinStop()
     }
 
     val uri = playlist[index]
     intent.removeExtra("position")
-    val playableUri = uri.openContentFd(this, allowFdFallback = false) ?: uri.toString()
+    val playableUri = uri.toString()
     currentPlayableUri = playableUri
     val persistedNetworkReference = NetworkPlaybackUri.parse(uri.toString())
     val networkFilePath =

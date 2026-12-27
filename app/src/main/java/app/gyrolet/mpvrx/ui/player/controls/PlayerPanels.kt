@@ -11,12 +11,7 @@ package app.gyrolet.mpvrx.ui.player.controls
 
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -24,21 +19,23 @@ import androidx.compose.material3.CardColors
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import app.gyrolet.mpvrx.preferences.MpvConfigControlledFeatures
+import app.gyrolet.mpvrx.presentation.crash.UiDiagnostics
 import app.gyrolet.mpvrx.ui.player.Panels
 import app.gyrolet.mpvrx.ui.player.PlayerActivity
 import app.gyrolet.mpvrx.ui.player.PlayerViewModel
 import app.gyrolet.mpvrx.ui.player.clip.ClipOverlayView
 import app.gyrolet.mpvrx.ui.player.controls.components.MpvConfigOwnedPanel
-import app.gyrolet.mpvrx.ui.player.controls.components.panels.AudioDelayPanel
+import app.gyrolet.mpvrx.ui.player.controls.components.panels.DelayPanel
+import app.gyrolet.mpvrx.ui.player.controls.components.panels.DelayType
 import app.gyrolet.mpvrx.ui.player.controls.components.panels.HdrScreenOutputPanel
 import app.gyrolet.mpvrx.ui.player.controls.components.panels.LuaScriptsPanel
-import app.gyrolet.mpvrx.ui.player.controls.components.panels.SubtitleDelayPanel
 import app.gyrolet.mpvrx.ui.player.controls.components.panels.SubtitleSettingsPanel
 import app.gyrolet.mpvrx.ui.player.controls.components.panels.VideoSettingsPanel
 import app.gyrolet.mpvrx.ui.theme.AppMotion
@@ -54,23 +51,23 @@ fun PlayerPanels(
 ) {
   val reducedMotion = AppMotion.playerReducedMotion()
   val settingsState = rememberSaveableStateHolder()
+  if (panelShown != Panels.None) {
+    DisposableEffect(panelShown) {
+      val name = panelShown.name
+      UiDiagnostics.onSheetEntered(name)
+      onDispose { UiDiagnostics.onSheetExited(name) }
+    }
+  }
   AnimatedContent(
     targetState = panelShown,
     label = "panels",
     contentAlignment = Alignment.CenterEnd,
     contentKey = { it.name },
     transitionSpec = {
-      if (reducedMotion) {
-        fadeIn(tween(90)) togetherWith fadeOut(tween(70))
-      } else {
-        val spatial =
-          spring<androidx.compose.ui.unit.IntOffset>(
-            dampingRatio = AppMotion.Spatial.Expressive.dampingRatio,
-            stiffness = AppMotion.Spatial.Expressive.stiffness,
-          )
-        fadeIn(AppMotion.Effect.Alpha) + slideInHorizontally(spatial) { it / 3 } togetherWith
-          fadeOut(AppMotion.Effect.Alpha) + slideOutHorizontally(spatial) { it / 2 }
-      }
+      // Panels are the same right-rail presentation as playback sheets, so they share
+      // the sheet motion instead of a fade-only variant.
+      (AppMotion.Sheet.enter(slideFromEnd = true, reducedMotion = reducedMotion) togetherWith
+        AppMotion.Sheet.exit(slideFromEnd = true, reducedMotion = reducedMotion)).using(SizeTransform(clip = false))
     },
     modifier = modifier,
   ) { currentPanel ->
@@ -101,12 +98,8 @@ fun PlayerPanels(
           onDismissRequest = onDismissRequest,
         )
       }
-      Panels.SubtitleDelay -> {
-        SubtitleDelayPanel(onDismissRequest)
-      }
-      Panels.AudioDelay -> {
-        AudioDelayPanel(onDismissRequest)
-      }
+      Panels.SubtitleDelay -> DelayPanel(DelayType.Subtitle, onDismissRequest)
+      Panels.AudioDelay -> DelayPanel(DelayType.Audio, onDismissRequest)
       Panels.VideoFilters -> {
         VideoSettingsPanel(onDismissRequest)
       }
@@ -131,15 +124,13 @@ fun PlayerPanels(
   }
 }
 
-val CARDS_MAX_WIDTH = 420.dp
+val CARDS_MAX_WIDTH = 640.dp
 val panelCardsColors: @Composable () -> CardColors = {
-  // Higher alpha for better readability in panels (less transparent)
-  val alpha = 0.85f
-
+  val ink = MaterialTheme.colorScheme.onSurface
   CardDefaults.cardColors(
-    containerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = alpha),
-    contentColor = MaterialTheme.colorScheme.onSurface,
-    disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = alpha),
-    disabledContentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+    containerColor = ink.copy(alpha = 0.08f),
+    contentColor = ink,
+    disabledContainerColor = ink.copy(alpha = 0.04f),
+    disabledContentColor = ink.copy(alpha = 0.48f),
   )
 }
